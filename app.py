@@ -290,7 +290,7 @@ _GEMINI_ASPECTS_BASE = {"1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4",
 _GEMINI_ASPECTS_31 = _GEMINI_ASPECTS_BASE | {"1:4", "4:1", "1:8", "8:1"}
 # 이름에 "3.1" 이 없어도 확장 비율을 받는 모델. Nano Banana 2.1 은 ID 규칙이 바뀌어
 # (gemini-nano-banana-2.1) 아래 "3.1" 검사에 안 걸린다 — 2026-10-09 1:8 실제 생성으로 확인.
-_GEMINI_EXT_ASPECT_MODELS = {"gemini-nano-banana-2.1"}
+_GEMINI_EXT_ASPECT_MODELS = {"gemini-nano-banana-2.1", "gemini-nano-banana-3"}
 
 def _gemini_aspect_ok(model, aspect):
     m = model or ""
@@ -309,6 +309,9 @@ _GEMINI_IMAGE_SIZES = {
     "gemini-3.1-flash-image": {"512px", "1K", "2K", "4K"},
     "gemini-3.1-flash-lite-image": {"1K"},
     "gemini-nano-banana-2.1": {"1K", "2K", "4K"},
+    # Nano Banana 3 (2026-12): 8K on top, no 512 (docs). The window starts it at 4K - static/app.js
+    # startResolution - and an agent that leaves the resolution out gets 4K too (_agent_default_resolution).
+    "gemini-nano-banana-3": {"1K", "2K", "4K", "8K"},
 }
 
 
@@ -324,6 +327,45 @@ def _gemini_size_token(resolution):
     shipped in v1201/02 are read as the same tier when a request is built. The agent check
     does not take "512" (see _agent_settings_problem)."""
     return "512px" if resolution in ("0.5K", "512") else resolution
+
+
+# Nano Banana 3 (docs 2026-12, checked free with countTokens 2026-12-09):
+#  - native transparency, generationConfig.imageConfig.background AUTO | TRANSPARENT | OPAQUE. AI Studio
+#    v1beta and Vertex v1/v1beta1 both know the field; google-genai 2.8's ImageConfig does not (extra='forbid'),
+#    so it goes as extra_body. The window's "Transparent background" box drives it like Seedream 5.5:
+#    on -> TRANSPARENT, off -> AUTO said out loud (the model may cut out "on a plain background" prompts).
+#  - an opaque picture comes back JPEG unless PNG is asked for, through
+#    generationConfig.responseFormat.image.mimeType = IMAGE_PNG. imageConfig.outputMimeType and
+#    imageOutputOptions (in the SDK) are refused by AI Studio with "Cannot find field" - do not use them.
+GEMINI_ALPHA_MODEL_IDS = ("gemini-nano-banana-3",)
+_GEMINI_PNG_MODEL_IDS = ("gemini-nano-banana-3",)
+# img_cfg keys that are not google-genai ImageConfig fields (sent by _gemini_extra_body instead).
+_GEMINI_WIRE_EXTRAS = ("background",)
+
+
+def _gemini_extra_body(model, img_cfg):
+    """The request fields this SDK cannot express, merged into the body by the SDK (extra_body)."""
+    m = _normalize_model_name(model)
+    gc = {}
+    bg = (img_cfg or {}).get("background")
+    if bg and m in GEMINI_ALPHA_MODEL_IDS:
+        gc["imageConfig"] = {"background": str(bg).upper()}
+    if m in _GEMINI_PNG_MODEL_IDS:
+        gc["responseFormat"] = {"image": {"mimeType": "IMAGE_PNG"}}
+    return {"generationConfig": gc} if gc else None
+
+
+def _gemini_background_of(model, pil):
+    """What a model that takes `background` actually gave ("transparent" | "opaque") - an AUTO request can
+    come back cut out and the gallery's checkerboard follows the file. None for the other models."""
+    if _normalize_model_name(model) not in GEMINI_ALPHA_MODEL_IDS or pil is None:
+        return None
+    try:
+        if pil.mode in ("RGBA", "LA") and pil.getchannel("A").getextrema()[0] < 255:
+            return "transparent"
+    except Exception:
+        pass
+    return "opaque"
 
 
 def _gemini_wire_size(size):
@@ -345,7 +387,7 @@ SEEDREAM_MODEL_IDS = ("seedream-5-5-261028", "seedream-5-0-pro-260628", "seedrea
 # image-to-image alike. 5.0 pro only takes it for one alpha PNG in, so it is left out there.
 SEEDREAM_ALPHA_MODEL_IDS = ("seedream-5-5-261028",)
 # Every model the "Transparent background" box applies to (the setting keeps its old name).
-BG_TRANSPARENT_MODEL_IDS = GPT_LADDER_MODEL_IDS + SEEDREAM_ALPHA_MODEL_IDS
+BG_TRANSPARENT_MODEL_IDS = GPT_LADDER_MODEL_IDS + SEEDREAM_ALPHA_MODEL_IDS + GEMINI_ALPHA_MODEL_IDS
 # output_format: 5.0 pro/flash accept png/jpeg; 4-5 is jpeg-only (param unsupported -> omit)
 _SEEDREAM_OUTPUT_FORMAT = {
     "seedream-5-5-261028": "png",
@@ -866,6 +908,7 @@ _ALL_MODEL_IDS = (
     "gemini-3-pro-image",
     "gemini-3.1-flash-image",
     "gemini-nano-banana-2.1",
+    "gemini-nano-banana-3",
     "gemini-3.1-flash-lite-image",
     "seedream-5-5-261028",
     "seedream-5-0-pro-260628",
@@ -877,7 +920,7 @@ _ALL_MODEL_IDS = (
     "gpt-image-2.6-sunburst",
     "gpt-image-2.6-flare",
 )
-_RES_TOKENS = {"512px", "1K", "1.5K", "2K", "4K", "auto"}
+_RES_TOKENS = {"512px", "1K", "1.5K", "2K", "4K", "8K", "auto"}
 
 
 _MODEL_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{2,63}$")
@@ -1820,6 +1863,8 @@ class AppState:
         if not (resp.candidates and resp.candidates[0].content and resp.candidates[0].content.parts):
             return None
         for part in resp.candidates[0].content.parts:
+            if getattr(part, "thought", False):
+                continue        # a draft from the thinking step (only sent when thoughts are asked for)
             if hasattr(part, "inline_data") and part.inline_data and part.inline_data.data:
                 # Preserve alpha if the model ever returns RGBA output.
                 return _to_display_image(Image.open(io.BytesIO(part.inline_data.data)))
@@ -2870,8 +2915,9 @@ class AppState:
         # in from a stale snapshot — _normalize_model_name handles new sets,
         # but in-flight jobs queued before this build's restart might carry
         # the old name.
-        # Nano Banana 2.1 도 high 로 고정한다(2.1 의 API 기본값은 medium).
-        if _normalize_model_name(model) not in ("gemini-3.1-flash-image", "gemini-nano-banana-2.1"):
+        # Nano Banana 2.1 · 3 도 high 로 고정한다(둘 다 API 기본값은 medium).
+        if _normalize_model_name(model) not in ("gemini-3.1-flash-image", "gemini-nano-banana-2.1",
+                                                "gemini-nano-banana-3"):
             return None
         try:
             return types.ThinkingConfig(thinking_level="high")
@@ -3164,6 +3210,9 @@ class AppState:
 
         contents = [types.Content(role="user", parts=self.build_user_parts(prompt, ref_payloads))]
 
+        sdk_img = {k: v for k, v in (img_cfg or {}).items() if k not in _GEMINI_WIRE_EXTRAS}
+        extra_body = _gemini_extra_body(model, img_cfg)
+
         def _build_config(_seed):
             cfg_kw = dict(
                 temperature=1.0,
@@ -3171,11 +3220,14 @@ class AppState:
                 response_modalities=modalities,
                 # H3: empty img_cfg (e.g. Gemini 2.5 on Auto) -> omit image_config
                 # entirely rather than sending an empty ImageConfig.
-                image_config=types.ImageConfig(**img_cfg) if img_cfg else None,
+                image_config=types.ImageConfig(**sdk_img) if sdk_img else None,
             )
             tc = self.get_default_thinking_config(model)
             if tc:
                 cfg_kw["thinking_config"] = tc
+            if extra_body:
+                # NB3's background / PNG fields: merged into the request body by the SDK, Studio and Vertex alike.
+                cfg_kw["http_options"] = types.HttpOptions(extra_body=extra_body)
             return types.GenerateContentConfig(**cfg_kw)
 
         config = _build_config(seed)
@@ -3188,6 +3240,13 @@ class AppState:
         # 전환에 든 돈이 집계에서 통째로 빠졌다.
         tries = _ImageAttempts()
         _bill, _end = tries.add, tries.end
+
+        def _said(r):
+            # NB3: an AUTO background can come back cut out - the gallery follows what came back.
+            bg = _gemini_background_of(model, r.get("image"))
+            if bg:
+                r["background"] = bg
+            return r
 
         def _image_of(api, resp):
             # 그림을 못 읽어도 이 응답은 이미 청구됐다.
@@ -3206,9 +3265,9 @@ class AppState:
                 elapsed = time.time() - start
                 pil = _image_of(api_used, resp)
                 if pil is not None:
-                    return {"status": "success", "index": idx, "seed": seed,
-                            "image": pil, "elapsed": elapsed, "api_used": api_used,
-                            "usage": _bill(api_used, resp, pil)}
+                    return _said({"status": "success", "index": idx, "seed": seed,
+                                  "image": pil, "elapsed": elapsed, "api_used": api_used,
+                                  "usage": _bill(api_used, resp, pil)})
                 _bill(api_used, resp)
 
                 # Log WHY the primary provider returned no image
@@ -3229,9 +3288,9 @@ class AppState:
                         continue
                     pil2 = _image_of(fu, resp2)
                     if pil2:
-                        return {"status": "success", "index": idx, "seed": seed,
-                                "image": pil2, "elapsed": time.time()-start, "api_used": fu,
-                                "usage": _bill(fu, resp2, pil2)}
+                        return _said({"status": "success", "index": idx, "seed": seed,
+                                      "image": pil2, "elapsed": time.time()-start, "api_used": fu,
+                                      "usage": _bill(fu, resp2, pil2)})
                     _bill(fu, resp2)
                     # Log why the fallback also failed
                     self.diagnose_empty_response(resp2, fl)
@@ -5768,6 +5827,10 @@ def _gen_img_cfg(model, aspect, resolution, quality, custom_w, custom_h, bg_tran
         # lets the model use its own default instead of failing the job.
         if _gemini_image_size_ok(model, _size):
             img_cfg["image_size"] = _gemini_wire_size(_size)
+    if _normalize_model_name(model) in GEMINI_ALPHA_MODEL_IDS:
+        # Same rule as Seedream 5.5: box on -> transparent, off -> auto said out loud. PNG is always asked
+        # for on this model (_gemini_extra_body), so a cut-out never meets a JPEG.
+        img_cfg["background"] = "transparent" if bg_transparent else "auto"
     return img_cfg
 
 
@@ -5915,7 +5978,8 @@ def _agent_refs(p, model, paths, encode=True):
 
 
 def _agent_default_resolution(model):
-    """에이전트가 해상도를 비웠을 때 — 그 모델의 맨 위. 창에서 그 모델로 바꿀 때의 기본과 같다."""
+    """에이전트가 해상도를 비웠을 때 — 창에서 그 모델로 바꿀 때의 시작과 같다. 대개 맨 위지만 나노바나나 3 은
+    8K 가 맨 위여도 4K(아래 목록에 8K 가 없다 — 8K 는 보내야 나온다, static/app.js startResolution 과 같은 규칙)."""
     if model in OPENAI_MODEL_IDS:
         return "4K"
     if model in SEEDREAM_MODEL_IDS:

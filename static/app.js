@@ -1226,6 +1226,20 @@ const MODEL_SPECS = {
     refLimit: 14,
     refHint: "3rd-gen models support up to 14 reference images.",
   },
+  // Nano Banana 3 (2026-12). 2.1 과 같은 비율·레퍼런스 14장에 8K 와 투명 배경이 더해졌다(512 없음).
+  // 8K 가 맨 위지만 장당 $0.34·몇 분·파일 수십~100MB 라 4K 에서 시작한다(startResolution, 사용자 12/09).
+  // 불투명 그림은 PNG 로 받도록 서버가 따로 요청한다(안 하면 JPEG). 생각 단계는 서버가 high 로 고정.
+  "gemini-nano-banana-3": {
+    aspects: ["auto","1:1","2:3","3:2","3:4","4:3","4:5","5:4","9:16","16:9","21:9","1:4","4:1","1:8","8:1"],
+    resolutions: ["1K","2K","4K","8K"],
+    counts: ["1","2","3","4","5","6","7","8","9","10"],
+    showQuality: false,
+    showBackground: true,
+    defaultAspect: "16:9", defaultResolution: "4K", startResolution: "4K",
+    hint: "Nano Banana 3 — thinking high, up to 8K (8K can take minutes). 10 RPM limit — auto-throttled to ~8 RPM",
+    refLimit: 14,
+    refHint: "3rd-gen models support up to 14 reference images.",
+  },
   // Nano Banana 2.1 (2026-10). NB2 의 후속 — 비율은 NB2 와 같고(1:8 등 확장 포함),
   // 512px 는 없다(API 가 400). 생각 단계는 서버가 high 로 고정한다.
   "gemini-nano-banana-2.1": {
@@ -1386,7 +1400,7 @@ const MODEL_SPECS = {
 // of one generation sit together under its SOTA. A model missing from this list
 // still shows, at the end of its company's group.
 const _MODEL_MENU_ORDER = [
-  "gemini-3-pro-image", "gemini-2.5-flash-image", "gemini-3.1-flash-image",
+  "gemini-3-pro-image", "gemini-nano-banana-3", "gemini-2.5-flash-image", "gemini-3.1-flash-image",
   "gemini-nano-banana-2.1", "gemini-3.1-flash-lite-image",
   "gpt-image-2.6-sunburst", "gpt-image-2.6-flare",
   "gpt-image-2.5-sunburst", "gpt-image-2.5-flare", "gpt-image-2",
@@ -1484,11 +1498,11 @@ function rebuildModelSelect(keepModel) {
 function preferredResolution(model, from) {
   const spec = getModelSpec(model);
   if (_modelPrefs.keep_panel) {
-    return _nearestByRank(spec.resolutions || [], from || _panelWant.resolution, _RES_RANK) || bestResolution(spec);
+    return _nearestByRank(spec.resolutions || [], from || _panelWant.resolution, _RES_RANK) || startResolution(spec);
   }
   const pref = (_modelPrefs.default_res || {})[migrateModelId(model)];
   if (pref && (spec.resolutions || []).includes(pref)) return pref;
-  return bestResolution(spec);
+  return startResolution(spec);
 }
 
 // What a model starts on when the user switches TO it — its own top tier, the
@@ -1580,6 +1594,7 @@ function migrateModelId(m) {
 const _MODEL_SHORT = {
   "gemini-3-pro-image": "Gemini 3 Pro",
   "gemini-3.1-flash-image": "Gemini 3.1 Flash",
+  "gemini-nano-banana-3": "Nano Banana 3",
   "gemini-nano-banana-2.1": "Nano Banana 2.1",
   "gemini-3.1-flash-lite-image": "Gemini 3.1 Lite",
   "gemini-2.5-flash-image": "Gemini 2.5 Flash",
@@ -1846,7 +1861,13 @@ function applyModelSpec(model, preserved) {
 // defaultResolution 으로 되돌리면 4K를 지원하는 모델인데도 2K(GPT는 1K)에서 시작해
 // "4K 되는 곳에 갔는데 하위 화질에 갇힌다"는 문제가 생긴다. 두 제보를 모두 만족시키는
 // 규칙은 하나뿐이다 — **새 모델이 낼 수 있는 최고 화질로 맞춘다.**
-const _RES_RANK = { "512px": 0, "1K": 1, "1.5K": 1.5, "2K": 2, "4K": 3 };
+const _RES_RANK = { "512px": 0, "1K": 1, "1.5K": 1.5, "2K": 2, "4K": 3, "8K": 4 };
+// Where a model starts when nobody chose: its top tier, unless the spec names a lower start because the top
+// is too heavy to land on by accident (Nano Banana 3: 8K is $0.34 a picture and minutes - starts at 4K).
+function startResolution(spec) {
+  const s = spec && spec.startResolution;
+  return s && (spec.resolutions || []).includes(s) ? s : bestResolution(spec);
+}
 function bestResolution(spec) {
   const list = (spec && spec.resolutions) || [];
   if (!list.length) return undefined;
@@ -1909,7 +1930,7 @@ function openModelPrefs() {
       resSel.appendChild(o);
     } else {
       const oBest = document.createElement("option");
-      oBest.value = ""; oBest.textContent = "최고 화질 (기본)";
+      oBest.value = ""; oBest.textContent = spec.startResolution ? `기본 (${startResolution(spec)})` : "최고 화질 (기본)";
       resSel.appendChild(oBest);
       resList.forEach(r => {
         const o = document.createElement("option");

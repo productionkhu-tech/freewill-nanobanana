@@ -3,7 +3,7 @@
 멀티 프로바이더 AI 이미지 생성 데스크톱 앱 (Flask + pywebview + PyInstaller).
 이 문서 하나로 **구조 · 원리 · 규칙 · 배포 · 관리**를 파악할 수 있게 씁니다. 낡은 내용을 발견하면 즉시 고칠 것.
 
-> 최종 갱신: 2026-11-27 (2701: 시드림 5.5 4K — API 가 8,294,400px 까지 받는다, 비율마다 정확한 픽셀로 §6.1 ·  시드림 레퍼런스가 30 MiB(base64)·3600만 화소를 넘으면 앱이 맞춰 보낸다 — 다른 PC 의 400 'input image 31.74 MiB exceeds 30 MiB' §6.1·§7. 2402: 개인판 '내 키' 버튼은 열쇠+개수만, 회사별 키 상태는 오른쪽 위 점이 실시간으로 · 업데이트해도 키가 남는 이름들을 시험으로 고정 §2.5. 2401 개인판 — 같은 소스로 회사와 아무 관련 없는 `NanoBanana-Personal.exe` 를 따로 만들어 공개 저장소로 배포 §2.5·규칙 28~31·§4.6·§7, `_MEI` 청소가 쓰는 중인 폴더를 안 건드림. 1901 — 미니창은 본창이 뜬 뒤 앱이 직접 만든다(pywebview 의 10초 제한 피함) §2.4·규칙 26·§7. 1801: 에이전트 프롬프트는 글자만 · PowerShell 객체로 부푼 프로젝트 파일을 열 때 정리 · 큰 파일은 목록에서 훑기만 §2.2·규칙 27·§7. 1702: 미니창에서 같은 일 여러 번 = 한 줄 ×N §2.4. 1701: 본창과 미니창 둘 중 하나만. 1601: 미니창(작업 상태를 화면 구석에, 시댄스 미니창과 자리 나누기) §2.4·규칙 26, DPI 모니터별 v2. 1301: 묶음 id 를 실행 내내 기억해 두 번 생성 막음 · 레퍼런스 읽는 사이 닫힌 탭엔 생성 안 함 §2.2·규칙 25. 1201: Gemini 512 를 문서 값 "512" 로 §6.1. 1001: 시드림 5.5·투명 배경 §6.1, 재시도 판단을 예외 우선으로 §7)
+> 최종 갱신: 2026-12-09 (0901: 나노바나나 3 — 8K·투명 배경·PNG 로 받기, 4K 에서 시작, 메뉴는 3 Pro 바로 아래(별은 3 Pro 그대로) §6.1 · 대시보드 단가 행. 2701: 시드림 5.5 4K — API 가 8,294,400px 까지 받는다, 비율마다 정확한 픽셀로 §6.1 ·  시드림 레퍼런스가 30 MiB(base64)·3600만 화소를 넘으면 앱이 맞춰 보낸다 — 다른 PC 의 400 'input image 31.74 MiB exceeds 30 MiB' §6.1·§7. 2402: 개인판 '내 키' 버튼은 열쇠+개수만, 회사별 키 상태는 오른쪽 위 점이 실시간으로 · 업데이트해도 키가 남는 이름들을 시험으로 고정 §2.5. 2401 개인판 — 같은 소스로 회사와 아무 관련 없는 `NanoBanana-Personal.exe` 를 따로 만들어 공개 저장소로 배포 §2.5·규칙 28~31·§4.6·§7, `_MEI` 청소가 쓰는 중인 폴더를 안 건드림. 1901 — 미니창은 본창이 뜬 뒤 앱이 직접 만든다(pywebview 의 10초 제한 피함) §2.4·규칙 26·§7. 1801: 에이전트 프롬프트는 글자만 · PowerShell 객체로 부푼 프로젝트 파일을 열 때 정리 · 큰 파일은 목록에서 훑기만 §2.2·규칙 27·§7. 1702: 미니창에서 같은 일 여러 번 = 한 줄 ×N §2.4. 1701: 본창과 미니창 둘 중 하나만. 1601: 미니창(작업 상태를 화면 구석에, 시댄스 미니창과 자리 나누기) §2.4·규칙 26, DPI 모니터별 v2. 1301: 묶음 id 를 실행 내내 기억해 두 번 생성 막음 · 레퍼런스 읽는 사이 닫힌 탭엔 생성 안 함 §2.2·규칙 25. 1201: Gemini 512 를 문서 값 "512" 로 §6.1. 1001: 시드림 5.5·투명 배경 §6.1, 재시도 판단을 예외 우선으로 §7)
 
 ---
 
@@ -151,7 +151,7 @@ NanoBanana.exe 실행
 | `POST /api/stop {pid}` | 그 탭만 멈춤 |
 | `POST /api/projects/new {title, activate:false}` | 화면을 안 바꾸고 새 탭 (사람이 시켰을 때만). false·0·"false"·"0"·"no"·"off" 다 "안 바꿈" |
 
-- **에이전트 요청에는 앱 설정이 섞이지 않는다** (2026-11-05 사용자 결정 — "MCP 가 medium 에 갇히면 위험"). 탭의 입력값도, 모델 설정의 시작값·스위치도 읽지 않는다. 보낸 값만 쓰고, 빠진 값은 그 모델의 기본: `quality` 맨 위(2.5·2.6 `max`, gpt-image-2 `high`), `resolution` 맨 위(시드림 5.5 는 2701~ `4K`), `aspect` `auto`(GPT 는 레퍼런스가 없으면 `1:1` — auto 는 크기를 OpenAI 에 맡겨 해상도가 버려진다. 시드림 5.5 4K 도 레퍼런스가 없으면 2880² 정사각 — 4K 엔 모델이 모양을 고르는 이름이 없다. 모양이 있는 프롬프트면 `aspect` 를 보낼 것), `count` 1, `complexity` `high`, `output_format` `png`, 투명 끔, GIF `512x512`·9·200. `model` 을 비우면 `unknown_model`, Custom 인데 크기를 비우면 `bad_custom_w`. 탭에서 오는 건 과금·저장 폴더·파일 이름·갤러리뿐
+- **에이전트 요청에는 앱 설정이 섞이지 않는다** (2026-11-05 사용자 결정 — "MCP 가 medium 에 갇히면 위험"). 탭의 입력값도, 모델 설정의 시작값·스위치도 읽지 않는다. 보낸 값만 쓰고, 빠진 값은 그 모델의 기본: `quality` 맨 위(2.5·2.6 `max`, gpt-image-2 `high`), `resolution` 맨 위(시드림 5.5 는 2701~ `4K`, 나노바나나 3 은 맨 위가 8K 지만 창과 같은 `4K` — 8K 는 보내야 나온다), `aspect` `auto`(GPT 는 레퍼런스가 없으면 `1:1` — auto 는 크기를 OpenAI 에 맡겨 해상도가 버려진다. 시드림 5.5 4K 도 레퍼런스가 없으면 2880² 정사각 — 4K 엔 모델이 모양을 고르는 이름이 없다. 모양이 있는 프롬프트면 `aspect` 를 보낼 것), `count` 1, `complexity` `high`, `output_format` `png`, 투명 끔, GIF `512x512`·9·200. `model` 을 비우면 `unknown_model`, Custom 인데 크기를 비우면 `bad_custom_w`. 탭에서 오는 건 과금·저장 폴더·파일 이름·갤러리뿐
 - **에이전트가 보낸 값**이 안 맞으면
   고치지 않고 거절: `bad_aspect|bad_resolution|bad_quality|bad_complexity|bad_output_format|bad_gif_size|bad_gif_frames|bad_gif_frame_ms|bad_count|bad_custom_w|bad_custom_h|bad_openai_bg_transparent`
   + `field` + `allowed`. 숫자 칸도 같다(`count` 50 이 10 으로, `"abc"` 가 탭 값으로 바뀌던 것을 2026-11-05 에 막음). 투명 배경을 켜라고 보냈는데 그 모델에 없으면 거절, `"false"`·`"0"` 은 끄기. 화면 메뉴가 막는 값과 같은 기준 (`_agent_settings_problem`). 예전 경로는 모르는 비율을 조용히 빼고 갤러리엔 요청한 비율을 적었다.
@@ -524,7 +524,7 @@ GitHub은 릴리스를 만드는 **즉시** `/releases/latest`에 새 태그를 
   (`svg_no_refs`, 창에서도 거절 — 몰래 빼고 보내면 레퍼런스를 무시한 그림에 값을 치른다). 배경은 안 시켜도 투명으로 온다. 1024² 저·고화질 약 $0.15, max $0.37, 3840×2160 $0.23.
   화면: 갤러리는 GIF 첫 프레임·SVG 는 파일 자체 + 형식 배지, 뷰어는 `ImageDecoder` 로 재생(없는 브라우저는 첫 프레임). SVG 응답엔 `Content-Security-Policy: sandbox`
   (`<img>` 로는 스크립트가 안 돌지만 주소로 직접 열면 돈다). 레퍼런스·복사: GIF 는 첫 프레임, SVG 는 안내 후 거절
-- **모델 메뉴의 별표** (v2026-11-0502~): 회사별 그룹 + 회사마다 최고 모델 하나 `SOTA_MODELS`(app.js, 지금 `gemini-3-pro-image`·`gpt-image-2.6-sunburst`·`seedream-5-5-261028` — 시드림은 2026-11-10 에 5.0 Pro 에서 옮김).
+- **모델 메뉴의 별표** (v2026-11-0502~): 회사별 그룹 + 회사마다 최고 모델 하나 `SOTA_MODELS`(app.js, 지금 `gemini-3-pro-image`·`gpt-image-2.6-sunburst`·`seedream-5-5-261028` — 시드림은 2026-11-10 에 5.0 Pro 에서 옮김. 나노바나나 3 은 별 없이 구글 3 Pro 바로 아래 — 사용자 12/09 "SOTA 는 아니고 3 Pro 아래").
   표시는 `★` + 강조색 하나(`--accent`), 화면에 "SOTA" 글자는 쓰지 않는다 — 회사별 색과 글자는 사용자가 빼라고 했다, 회사는 그룹 이름이 말한다. 판단으로 고른 값이다 — 구글은 문서가 "premium choice" 라 한 Pro 로,
   2.1 은 "workhorse". 메뉴 순서는 `_MODEL_MENU_ORDER`(OpenAI·시드림은 최신·상위부터). **새 모델을 넣을 때 이 두 목록을 같이 볼 것**(+ 갤러리·미니창 이름표 `_MODEL_SHORT` — 빠지면 미니창엔 ID 에서 날짜를 뗀 이름이 나온다. 앱의 모델 표끼리 대조하는 시험: 스크래치 `t_models.py` A 부분) — `MODEL_SPECS[].refLimit`(커넥터가 보내기 전에 읽는다)도 `get_ref_limit` 과 같게 넣을 것
 - **모델 설정의 "모델별 시작 화질" 스위치** (2026-11-05~): 켜짐(기본) = 모델을 바꾸면 그 모델의 시작 화질(`default_res`, 없으면 최고)·Quality 시작값. 꺼짐(`model_prefs.keep_panel=true`) = Ratio·Count 처럼 패널 값 유지 —
@@ -576,6 +576,12 @@ GitHub은 릴리스를 만드는 **즉시** `/releases/latest`에 새 태그를 
   2K/4K 가 안 실릴 뻔했다). 해상도는 `_GEMINI_IMAGE_SIZES`, 확장 비율(1:4·8:1 등)은 `_GEMINI_EXT_ASPECT_MODELS`
   처럼 **명시 목록**에 넣을 것. 2.1: 1K/2K/4K(512 는 400), NB2 와 같은 비율, 생각 단계는 high 고정
   (API 기본은 medium). 가격표상 `gemini-2.5-flash-image` 는 2026-10-02 지원 중단 표기
+- **Nano Banana 3** = `gemini-nano-banana-3` (v2026-12-0901~, 문서 aistudio.google.com/docs/models/gemini-nano-banana-3 · 2026-12 · AI Studio 와 Vertex 둘 다 있음). 2.1 과 같은 비율 14개·레퍼런스 14장·생각 high 고정(API 기본은 medium).
+  **해상도 1K/2K/4K/8K**(512 없음, `_GEMINI_IMAGE_SIZES`). 8K 가 맨 위지만 **4K 에서 시작**(사용자 12/09 — 8K 는 장당 $0.34, 실측 79초, 응답 PNG 119MB·저장 104MB): 창은 `MODEL_SPECS[].startResolution`(→ `startResolution()`, 모델 설정의 빈칸도 "기본 (4K)"), 에이전트는 `_agent_default_resolution` 이 4K. 4K 16:9 = 5440×3060, 8K 1:1 = 8192² (문서 표 그대로 나옴).
+  **투명 배경**: `generationConfig.imageConfig.background` AUTO|TRANSPARENT|OPAQUE. 창의 "투명 배경" 칸(`openai_bg_transparent`)을 같이 쓴다 — 켜면 TRANSPARENT, 끄면 AUTO 를 명시(시드림 5.5 와 같은 규칙, `GEMINI_ALPHA_MODEL_IDS` ⊂ `BG_TRANSPARENT_MODEL_IDS`). 돌아온 그림의 알파로 `background` 를 적어 갤러리 체크무늬가 따라간다(`_gemini_background_of`). 실측 1K 투명 75%.
+  **불투명 그림은 그냥 두면 JPEG 로 온다** → NB3 엔 늘 `generationConfig.responseFormat.image.mimeType = IMAGE_PNG`(`_GEMINI_PNG_MODEL_IDS`). `imageConfig.outputMimeType`·`imageOutputOptions`(SDK 에 있는 칸)는 AI Studio 가 "Cannot find field" 로 거절 — 쓰지 말 것. **google-genai 2.8 의 ImageConfig 엔 background 가 없고 모르는 칸을 막는다(extra='forbid')** → 두 칸은 `_gemini_extra_body` 가 `HttpOptions(extra_body=…)` 로 보내고, `img_cfg` 의 `background` 는 ImageConfig 에 넣기 전에 뺀다(`_GEMINI_WIRE_EXTRAS`). SDK 를 올려 칸이 생기면 이 길을 걷어낼 것. 생각 단계 그림(`thought`)은 결과로 집지 않는다.
+  확인 방법(돈 0): `models/…:countTokens` 의 `generateContentRequest.generationConfig` 에 넣으면 칸 이름·값 이름을 검사한다(크기 같은 의미 검사는 안 함). **앱에 안 넣은 것**: 구글 이미지 검색 그라운딩(`tools.googleSearch.searchTypes.imageSearch` — 사용자 12/09 "이번엔 빼기". 넣게 되면 월 5,000회 무료 뒤 1,000회당 $14, 약관상 검색어 표시 의무), 레이어 분해·오브젝트 분리·업스케일(`imageConfig.task` UPSCALE)·SVG 레이어·마스크 편집·깊이/노멀 맵·영상 입력.
+  단가(D1 `prices`, `gateway/prices_nb3.sql`): 입력 $1.50 · 이미지 출력 $30 · 텍스트·생각 $7.50 /1M — 2.1 과 같다. 장당 1K 1,120토큰 $0.0336 · 2K 1,680 $0.0504 · 4K 3,780 $0.113 · 8K 11,340 $0.3402(4K 토큰이 2.1 의 2,520 보다 많다). 생각 토큰이 장당 1,000~6,600(실측) 따로 붙는다
 - **Gemini 512 해상도** (v2026-11-1201~): 앱 안의 이름은 `"512px"`(메뉴·저장 파일·모델 설정·에이전트 `allowed` — 커넥터가 읽는다), API 로는 문서 값 `"512"` 를 보낸다
   (`_gemini_size_token` → `_gemini_wire_size`). 옛 `"0.5K"` 와 에이전트가 보낸 `"512"` 는 같은 단계로 읽는다. API 는 별칭도 받는다 —
   오류 메시지가 허용값을 "1K, 2K, 4K, 512, 512P, 512PX" 로 밝힌다(2026-11-12, `candidateCount: 2` 를 섞어 생성 없이 확인. 깨진 이미지는 크기보다 먼저 검사돼 이 용도로 못 쓴다)

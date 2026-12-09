@@ -268,26 +268,49 @@ def combos(cat, model, edit):
 class Refused(Exception):
     """Atlas does not take this value. Nothing is sent - and nothing is quietly swapped for another value."""
 
-    def __init__(self, field, value, allowed=None):
+    def __init__(self, field, value, allowed=None, label=None):
         self.field, self.value, self.allowed = field, value, allowed
         shown = ""
         if isinstance(allowed, (list, tuple)):
             shown = ", ".join(str(a) for a in list(allowed)[:12]) + (" ..." if len(allowed) > 12 else "")
         elif allowed is not None:
             shown = str(allowed)
-        super().__init__("아틀라스가 이 값을 받지 않아요: %s %s%s" % (field, value, (" (받는 값: %s)" % shown) if shown else ""))
+        super().__init__("아틀라스가 이 값을 받지 않아요: %s %s%s" % (label or field, value,
+                                                                  (" (받는 값: %s)" % shown) if shown else ""))
 
 
 # Thinking: the window sends high on these models directly (app get_default_thinking_config) - same on Atlas.
 _THINK_HIGH = ("gemini-3.1-flash-image", "gemini-nano-banana-2.1", "gemini-nano-banana-3")
+_QUALITY_RANK = {"low": 0, "medium": 1, "high": 2, "xhigh": 3, "max": 4}
 
 
-def prompt_for(family, prompt):
+def fit_start_quality(cat, model, q, edit):
+    """A tab that never chose a Quality starts on the model's start value (the app's direct list). When Atlas
+    does not take it, the window shows - and so sends - the nearest one Atlas has (static/app.js _routeFit,
+    _nearestByRank: ties go up); 'auto' has no rank and goes to high. Only for the start value: a value the
+    person chose is never swapped here (the window does it in sight, and remembers the chosen one)."""
+    c = combos(cat, model, edit) if model in MODELS and model_state(cat, model)["open"] else None
+    levels = (c or {}).get("qualities") or []
+    if not levels or not q or q in levels:
+        return q
+    if q in _QUALITY_RANK:
+        ranked = [x for x in levels if x in _QUALITY_RANK]
+        if ranked:
+            return min(ranked, key=lambda x: (abs(_QUALITY_RANK[x] - _QUALITY_RANK[q]), -_QUALITY_RANK[x]))
+    return "high" if "high" in levels else levels[-1]
+
+
+def prompt_for(family, prompt, slots=None):
     """Atlas gets the references as a list next to the text. Seedream and Nano Banana read 'image 2' (the app's
-    direct Seedream path writes [Image N] the same way); GPT keeps the text as the direct GPT path does."""
+    direct Seedream path writes [Image N] the same way); GPT keeps the text as the direct GPT path does.
+    slots: {slot number: place in the list sent} - empty slots are not sent, so [Image 3] after an empty slot 1
+    is the 2nd picture sent and becomes 'image 2'. Without it, the slot number is the place (no empty slots)."""
     import re as _re
     if family in ("seedream", "gemini"):
-        return _re.sub(r"\[\s*Image\s*(\d+)\s*\]", lambda m: "image %s" % m.group(1), prompt or "", flags=_re.IGNORECASE)
+        def one(m):
+            n = int(m.group(1))
+            return "image %d" % ((slots or {}).get(n, n))
+        return _re.sub(r"\[\s*Image\s*(\d+)\s*\]", one, prompt or "", flags=_re.IGNORECASE)
     return prompt or ""
 
 
@@ -304,7 +327,7 @@ def _nearest_ratio(choices, w, h):
 
 
 def translate(cat, model, *, aspect, resolution, quality="", complexity="", bg_transparent=False,
-              output_format="png", has_refs=False, ref_size=None):
+              output_format="png", has_refs=False, ref_size=None, ref_count=None):
     """The body (without prompt and references) for one picture, the Atlas id it goes to, and what was chosen.
     Raises Refused for anything the model does not take on Atlas."""
     st = model_state(cat, model)
@@ -342,13 +365,16 @@ def translate(cat, model, *, aspect, resolution, quality="", complexity="", bg_t
             body["output_format"] = "png"
         size = resolution
     else:
-        if aspect == "auto" and fam == "gpt":
+        if aspect == "auto" and fam == "gpt" and not ref_size:
+            # No reference: Atlas's own "auto", as the direct path sends it
             if not c["auto"]:
                 raise Refused("size", "auto", list(tier))
             size = "auto"
         else:
             ratio = aspect
-            if aspect == "auto":            # seedream: the first reference's shape, else square
+            if aspect == "auto":
+                # The first reference's shape at the chosen resolution (the direct GPT path sends that size too;
+                # a bare "auto" would drop the 4K shown on screen). Seedream without a reference: square.
                 ratio = _nearest_ratio(list(tier), *ref_size) if ref_size else "1:1"
             if ratio not in tier:
                 raise Refused("size", "%s %s" % (resolution, ratio), ["%s %s" % (resolution, r) for r in tier])
@@ -384,7 +410,8 @@ def translate(cat, model, *, aspect, resolution, quality="", complexity="", bg_t
         body["background"] = "auto"              # like the direct Seedream 5.5 path: auto said out loud
     probe = dict(body, model=atlas_model, prompt="x")
     if has_refs:
-        probe[c["ref_field"]] = ["x"]
+        # as many as will be sent: too many for the model is refused here, before anything is queued
+        probe[c["ref_field"]] = ["x"] * max(1, int(ref_count or 1))
     check(cat, atlas_model, probe)
     return {"route": "atlas", "atlas_model": atlas_model, "family": fam, "body": body, "size": size,
             "background": body.get("background"), "ref_field": c["ref_field"], "max_refs": c["max_refs"],
@@ -412,6 +439,8 @@ def check(cat, atlas_model, body):
             raise Refused(name, value, f["enum"])
         if isinstance(value, list):
             if f.get("max_items") and len(value) > int(f["max_items"]):
+                if name in REF_FIELDS:
+                    raise Refused(name, "%d장" % len(value), "%s장까지" % f["max_items"], label="레퍼런스")
                 raise Refused(name, "%d" % len(value), "<= %s" % f["max_items"])
             if f.get("enum") and any(v not in f["enum"] for v in value):
                 raise Refused(name, value, f["enum"])
@@ -454,6 +483,12 @@ def _words(obj):
     return str(obj.get("msg") or obj.get("message") or (err if isinstance(err, str) else "") or "")
 
 
+def _hide(text, key):
+    """Atlas's own words, with the key taken out should it ever be echoed back (shown on screen and in the log)."""
+    text = str(text or "")
+    return text.replace(key, "***") if key and len(key) >= 8 else text
+
+
 def _kind_for(status):
     if status in _RETRY_STATUS:
         return "retry"
@@ -487,7 +522,7 @@ def submit(key, body, timeout=60):
             obj = json.loads(e.read() or b"{}")
         except Exception:
             obj = {}
-        raise AtlasError(_kind_for(e.code), "HTTP %d %s" % (e.code, _words(obj)), e.code,
+        raise AtlasError(_kind_for(e.code), "HTTP %d %s" % (e.code, _hide(_words(obj), key)), e.code,
                          e.headers.get("X-Request-ID") or (obj.get("request_id") if isinstance(obj, dict) else None))
     except urllib.error.URLError as e:
         raise AtlasError("retry" if _before_sending(e) else "maybe_billed", "no answer: %s" % (e.reason,))
@@ -499,7 +534,7 @@ def submit(key, body, timeout=60):
         obj = {}
     code = obj.get("code") if isinstance(obj, dict) else None
     if isinstance(code, int) and code != 200 and not (isinstance(obj.get("data"), dict) and obj["data"].get("id")):
-        raise AtlasError(_kind_for(code), "code %d %s" % (code, _words(obj)), code, rid)
+        raise AtlasError(_kind_for(code), "code %d %s" % (code, _hide(_words(obj), key)), code, rid)
     p = obj.get("data") if isinstance(obj, dict) and isinstance(obj.get("data"), dict) else obj
     pid = p.get("id") if isinstance(p, dict) else None
     if not pid:
@@ -542,8 +577,13 @@ def wait(key, pid, should_cancel=lambda: False, max_s=600, sleep=time.sleep, clo
             continue
         p = obj.get("data") if isinstance(obj, dict) and isinstance(obj.get("data"), dict) else obj
         status = str((p or {}).get("status") or "")
-        if status == "completed":
-            outs = [o for o in ((p or {}).get("outputs") or []) if isinstance(o, str) and o]
+        if status in ("completed", "succeeded", "success"):
+            # addresses as plain strings (the documented shape); an {"url": ...} item is read too
+            outs = []
+            for o in ((p or {}).get("outputs") or []):
+                u = o if isinstance(o, str) else (o.get("url") or o.get("uri") if isinstance(o, dict) else None)
+                if u:
+                    outs.append(str(u))
             if not outs:
                 raise AtlasError("lost_result", "finished without a result (job %s)" % pid)
             return outs
@@ -554,7 +594,7 @@ def wait(key, pid, should_cancel=lambda: False, max_s=600, sleep=time.sleep, clo
             msg = (p or {}).get("error")
             msg = msg.get("message") if isinstance(msg, dict) else msg
             kind = "moderation" if str(code) == "1039" else "failed"
-            raise AtlasError(kind, "%s %s" % (status, msg or ""), 200, None, code)
+            raise AtlasError(kind, "%s %s" % (status, _hide(str(msg or ""), key)), 200, None, code)
         sleep(gap)
 
 
@@ -585,7 +625,7 @@ def check_key(key, timeout=15):
         except Exception:
             obj = {}
         if e.code in (401, 403):
-            return "invalid", _words(obj) or ("HTTP %d" % e.code)
+            return "invalid", _hide(_words(obj), key) or ("HTTP %d" % e.code)
         return "unknown", "HTTP %d" % e.code
     except Exception as e:
         return "unknown", type(e).__name__

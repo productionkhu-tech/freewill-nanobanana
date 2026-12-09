@@ -1051,14 +1051,18 @@ async function saveActiveProjectQuiet() {
 // Settings
 // ==========================================
 async function loadSettings() {
+  const pidAsked = activePid;
   const d = await api("/api/settings");
   if (!d.model) return;
   _panelWant = { ..._PANEL_WANT_EMPTY };   // 이 탭의 값으로 다시 시작한다
   // 개인판: 이 탭이 아틀라스 때문에 붙들고 있던 원래 값(applyModelSpec 이 맞추거나 되돌린다)
   _routeWant = (PERSONAL && d.route_want && typeof d.route_want === "object") ? { ...d.route_want } : {};
+  // 이 탭의 레퍼런스 유무로 맞춘다(아틀라스는 레퍼런스가 있으면 편집 목록) — 이전 탭의 것으로 먼저 맞추지 않게
+  if (PERSONAL && typeof d.ref_count === "number") refCount = d.ref_count;
   _qualityPick = d.quality_chosen === false ? "" : (d.quality || "");
   // 스위치가 켜져 있으면 그 모델에 없는 옛 값을 붙들지 않는다 — 화면과 전송이 시작값으로 맞는다.
-  const _qSpec = getModelSpec(d.model);
+  // 직통 목록으로 본다: 아틀라스 목록에 없는 값(gpt-image-2 의 auto)은 지우지 않고 applyModelSpec 이 맞추며 기억한다.
+  const _qSpec = MODEL_SPECS[migrateModelId(d.model)] || getModelSpec(d.model);
   if (!_modelPrefs.keep_panel && _qualityPick && _qSpec.showQuality && !(_qSpec.qualities || []).includes(_qualityPick)) _qualityPick = "";
   // Rebuild the dropdown around whatever this project uses. A restored project
   // (or a Load from a gallery card) may reference a model the user has since
@@ -1114,6 +1118,8 @@ async function loadSettings() {
   // Sync fixed prompt highlight (sections are handled inside addPromptSection)
   const fp = document.getElementById("fixedPrompt");
   if (fp && typeof syncPromptHighlight === "function") syncPromptHighlight(fp);
+  // 화면이 이제 이 탭의 값이다 — 아틀라스 맞춤 저장(_queueRouteSave)·다시 맞추기는 이 탭일 때만 돈다
+  _panelPid = pidAsked;
   refreshApiStatus();
 }
 
@@ -1516,7 +1522,11 @@ function preferredResolution(model, from) {
 // on high and hide the very tiers the model was picked for. A loaded project
 // still wins — load paths pass their stored quality.
 function preferredQuality(model) {
-  const spec = getModelSpec(model);
+  return _qualityStart(model, getModelSpec(model));
+}
+
+// preferredQuality's rule on a given spec (the direct one or Atlas's cut of it).
+function _qualityStart(model, spec) {
   const list = spec.qualities || [];
   if (_modelPrefs.keep_panel && _qualityPick) {
     const q = _nearestByRank(list, _qualityPick, _QUALITY_RANK);
@@ -1631,7 +1641,8 @@ let _atlas = null;              // {route, fetched_at, models: {app model: {open
 let _route = "direct";          // "direct" | "atlas" - the personal edition's switch (server-side, app-wide)
 let _routeWant = {};            // {resolution?, aspect?, output_format?}: chosen, while Atlas shows another
 let _atlasEditShown = false;    // the panel was fitted to the edit list (references) - refs change -> refit
-const _ROUTE_FIELD_NAME = { resolution: "해상도", aspect: "비율", output_format: "형식" };
+let _panelPid = null;           // the tab whose values the panel holds (set when loadSettings has filled it)
+const _ROUTE_FIELD_NAME = { resolution: "해상도", aspect: "비율", output_format: "형식", quality: "Quality" };
 
 function atlasRoute() { return PERSONAL && _route === "atlas"; }
 function atlasMode() { return atlasRoute() && !!(_atlas && _atlas.models); }
@@ -1735,7 +1746,12 @@ function _routeFit(model, preserved) {
   if (!_atlasCombos(model)) {
     if (!Object.keys(_routeWant).length) return preserved;
     const p = base();
-    Object.keys(_routeWant).forEach(k => { p[k] = _routeWant[k]; });
+    Object.keys(_routeWant).forEach(k => { if (k !== "quality") p[k] = _routeWant[k]; });
+    if (_routeWant.quality !== undefined) {
+      // the Quality chosen before Atlas ("*" = never chosen: the model's start value again)
+      _qualityPick = _routeWant.quality === "*" ? "" : _routeWant.quality;
+      p.quality = _qualityPick;
+    }
     _routeWant = {};
     _queueRouteSave();
     return p;
@@ -1763,14 +1779,36 @@ function _routeFit(model, preserved) {
   const prev = _routeWant;
   _routeWant = {};
   Object.keys(shown).forEach(k => { if (chosen[k] && chosen[k] !== shown[k]) _routeWant[k] = chosen[k]; });
-  const said = Object.keys(_routeWant).filter(k => prev[k] !== _routeWant[k])
-    .map(k => `${_ROUTE_FIELD_NAME[k]} ${_routeWant[k]} 대신 ${shown[k]}`);
+  // Quality (GPT). What goes out is _qualityPick, or - never chosen - the model's start value (the server's
+  // openai_start_quality, on the direct list). Atlas's list can lack it (gpt-image-2 has no auto; max carried
+  // over by "keep panel"): then the shown one is pinned as the value sent, and the chosen one remembered.
+  const pickBefore = _qualityPick;
+  if (direct.showQuality) {
+    const app = prev.quality !== undefined ? (prev.quality === "*" ? "" : prev.quality) : _qualityPick;
+    const effective = app || _qualityStart(model, direct);
+    const list = spec.qualities || [];
+    if (list.includes(effective)) {
+      _qualityPick = app;
+      p.quality = app;
+    } else {
+      const q = _nearestByRank(list, effective, _QUALITY_RANK) || _qualityStart(model, spec);
+      _routeWant.quality = app || "*";
+      _qualityPick = q;
+      p.quality = q;
+      shown.quality = q;
+      chosen.quality = effective;
+    }
+  } else if (prev.quality !== undefined) {
+    _routeWant.quality = prev.quality;          // a model without Quality: keep it for the next GPT model
+  }
+  const said = Object.keys(_routeWant).filter(k => prev[k] !== _routeWant[k] && shown[k] !== undefined)
+    .map(k => `${_ROUTE_FIELD_NAME[k]} ${chosen[k]} 대신 ${shown[k]}`);
   if (said.length) _routeNotice(`아틀라스에선 ${said.join(", ")} — 직통으로 돌아가면 원래대로`);
   p.resolution = res;
   p.aspect = asp;
   p.output_format = fmt;
   const moved = ["resolution", "aspect", "output_format"].some(k => preserved && preserved[k] && preserved[k] !== p[k]);
-  if (moved || before !== JSON.stringify(_routeWant)) _queueRouteSave();
+  if (moved || pickBefore !== _qualityPick || before !== JSON.stringify(_routeWant)) _queueRouteSave();
   return p;
 }
 
@@ -1783,12 +1821,15 @@ function _queueRouteSave() {
   const pid = activePid;
   setTimeout(() => {
     _routeSaveQueued = false;
-    if (pid === activePid) saveSettings({ auto: true, pid });
+    // Only while the page holds THIS tab's values: a tab switch changes activePid before the new tab's values
+    // arrive, and a save in that gap would write the previous tab's prompt and folder into the new tab.
+    if (pid === activePid && _panelPid === activePid) saveSettings({ auto: true, pid });
   }, 0);
 }
 
 // The panel again from its own values (Atlas list or references changed, switched route).
 function _reapplyPanel() {
+  if (_panelPid !== activePid) return;      // mid tab switch: loadSettings fits the new tab's values itself
   const model = document.getElementById("modelSelect").value;
   const cx = document.getElementById("complexitySelect");
   applyModelSpec(model, {
@@ -2081,7 +2122,9 @@ function openModelPrefs() {
   const hidden = new Set(_modelPrefs.hidden || []);
   const cur = migrateModelId(document.getElementById("modelSelect").value);
   MODEL_ORDER.forEach(m => {
-    const spec = getModelSpec(m);
+    // The direct spec: these start values are the app's own (Atlas mode fits them when they are used), and a
+    // row cut to Atlas's list would drop a start value Atlas lacks on save (NB2 512px, gpt-image-2 auto).
+    const spec = MODEL_SPECS[m] || getModelSpec(m);
     const row = document.createElement("div");
     row.className = "mp-row";
 
@@ -4764,7 +4807,17 @@ async function saveBilling() {
 }
 
 
+// Personal edition: one Generate request at a time - a click while the last one is still unanswered is not a
+// second batch the person asked for (Atlas bills every picture it takes).
+let _genInFlight = false;
 async function generate() {
+  if (!PERSONAL) return _generate();
+  if (_genInFlight) return;
+  _genInFlight = true;
+  try { return await _generate(); } finally { _genInFlight = false; }
+}
+
+async function _generate() {
   // Last-chance sync: a user can type "@image1" and hit Enter without ever
   // blurring the box. Re-sync mentions to slot state now — before
   // saveSettings() reads the values — so the server snapshots "[Image N]"
@@ -4804,7 +4857,8 @@ async function generate() {
 
 async function stopGenerate() {
   await api("/api/stop", { method: "POST" });
-  showToast("Stopping...", "warn");
+  // Atlas has no cancel: a picture it already took is billed even though the app stops waiting for it.
+  showToast(atlasRoute() ? "멈추는 중… 아틀라스엔 취소가 없어, 이미 접수된 그림은 값이 나갈 수 있어요" : "Stopping...", "warn");
 }
 
 function updateGenUI(gen, outstanding) {

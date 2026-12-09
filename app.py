@@ -1770,6 +1770,8 @@ class AppState:
             return "OpenAI"
         if provider == "seedream":
             return "Seedream"   # was reported as "Studio" in the batch-start log
+        if provider == "atlas":
+            return "Atlas"      # personal edition, one Atlas Cloud key
         return "Vertex" if provider == "vertex" else "Studio"
 
     def build_provider_order(self, preferred_provider=None):
@@ -3227,8 +3229,14 @@ class AppState:
             key = ((_personal["rec"].get("keys") or {}).get("atlas") or {}).get("key") or ""
         if not key:
             return fail(_atlas_mod.LOCK_NO_KEY)
-        refs = [b for b in (ref_payloads or []) if b]
-        body = dict(img_cfg.get("body") or {}, model=atlas_model, prompt=_atlas_mod.prompt_for(fam, prompt))
+        # Empty slots are left out and the rest move up, so a mention follows its picture: with slots
+        # [empty, A, B], "[Image 2]" is the first picture sent -> "image 1" (Nano Banana / Seedream read the order).
+        refs, slots = [], {}
+        for i, b in enumerate(ref_payloads or []):
+            if b:
+                refs.append(b)
+                slots[i + 1] = len(refs)
+        body = dict(img_cfg.get("body") or {}, model=atlas_model, prompt=_atlas_mod.prompt_for(fam, prompt, slots))
         if refs:
             # Each picture within the model's own limit, all of them within Atlas's 50 MB request body.
             per = int(ATLAS_BODY_B64_MAX / len(refs))
@@ -3239,7 +3247,7 @@ class AppState:
                 return fail("레퍼런스를 준비하지 못했어요 (%s) - 아무것도 보내지 않았어요" % type(e).__name__)
             body[img_cfg.get("ref_field") or "images"] = urls
         try:
-            _atlas_mod.check(_atlas_catalog(), atlas_model, body)
+            _atlas_mod.check(_atlas_catalog(block=True), atlas_model, body)
         except _atlas_mod.Refused as e:
             return fail("%s - 아무것도 보내지 않았어요" % e)
         tries_left = ATLAS_MAX_TRIES
@@ -3290,6 +3298,14 @@ class AppState:
 
     def _atlas_failure(self, e, fail, pid=None):
         kind = e.kind
+        if pid and kind not in ("failed", "moderation", "lost_result"):
+            # Atlas had already taken the job (it has an id) when this came: it may well be billed. Say so and
+            # keep the id - it finds the picture in Atlas's console. (failed / moderation: refunded.)
+            _orig = fail
+
+            def fail(msg, **extra):
+                return _orig(msg + " - 이미 접수된 작업이라 값이 나갔을 수 있어요 (작업 %s)" % pid,
+                             **dict({"maybe_billed": True, "atlas_id": pid}, **extra))
         if kind == "auth":
             _personal_mark_rejected("atlas")
             return fail("아틀라스 키가 거절됐어요 - 내 키에서 다시 넣어 주세요 (%s)" % e)
@@ -4466,11 +4482,20 @@ def get_settings():
         "naming_padding": state.naming_padding,
         "gallery_columns": state.gallery_columns,
         "ref_limit": state.get_ref_limit(),
-        **({"route_want": dict(state.route_want or {})} if _ed.PERSONAL else {}),
+        **({"route_want": dict(state.route_want or {}),
+            # Atlas mode fits the panel to the edit list when there are references: the tab's own count, so a
+            # switch does not fit it by the previous tab's references first
+            "ref_count": _tab_ref_count(state)} if _ed.PERSONAL else {}),
     })
 
 
-_ROUTE_WANT_KEYS = ("resolution", "aspect", "output_format")
+def _tab_ref_count(p):
+    with p.ref_lock:
+        n = sum(1 for x in (p.ref_path_list or []) if x)
+        return max(n, sum(1 for x in (p.ref_images or []) if x is not None))
+
+
+_ROUTE_WANT_KEYS = ("resolution", "aspect", "output_format", "quality")
 
 
 def _clean_route_want(v):
@@ -5853,6 +5878,9 @@ def _billing_gate(p, write=True):
 
 
 def _providers_for(p, model):
+    if _ed.PERSONAL and _personal_route() == "atlas":
+        # Every model goes out through the one Atlas key - a Gemini model needs no Google client here.
+        return ["atlas"]
     if model in OPENAI_MODEL_IDS:
         return ["openai"]
     if model in SEEDREAM_MODEL_IDS:
@@ -5869,10 +5897,13 @@ def _gen_img_cfg(model, aspect, resolution, quality, custom_w, custom_h, bg_tran
         # One Atlas key for every model (personal edition). Raises atlas.Refused for a value Atlas does not
         # take - the window shows why and nothing is queued (never a different value instead).
         snaps = [r for r in (ref_snapshots or []) if r is not None]
+        fmt = output_format or "png"
         return _atlas_mod.translate(_atlas_catalog(), model, aspect=aspect, resolution=resolution,
                                     quality=quality or "", complexity=complexity or "",
-                                    bg_transparent=bool(bg_transparent), output_format=output_format or "png",
-                                    has_refs=bool(snaps), ref_size=(snaps[0].size if snaps else None))
+                                    # an SVG is cut out anyway; the (hidden) box is not sent, as on the direct path
+                                    bg_transparent=bool(bg_transparent) and fmt != "svg", output_format=fmt,
+                                    has_refs=bool(snaps), ref_size=(snaps[0].size if snaps else None),
+                                    ref_count=len(snaps))
     if model in OPENAI_MODEL_IDS and output_format == "gif" and "gif" in openai_formats(model):
         # The frame size is the size. The ratio and resolution menus don't apply.
         size, frames, frame_ms = gif_clamp(gif_size, gif_frames, gif_frame_ms)
@@ -6034,6 +6065,10 @@ def _start_generate_window():
     ref_payloads = [p.ref_image_to_bytes(r) if r is not None else None for r in ref_snapshots]
     # 화면은 GPT 에서 늘 실제 값을 보낸다. 고른 적 없는 탭이 그대로 오면 모델 설정 값으로 시작한다.
     quality = p.quality or (openai_start_quality(model, p.model_prefs) if model in OPENAI_MODEL_IDS else "")
+    if not p.quality and quality and _ed.PERSONAL and _personal_route() == "atlas":
+        # Never chosen: the start value as the window shows it on Atlas (gpt-image-2 has no auto there).
+        quality = _atlas_mod.fit_start_quality(_atlas_catalog(), model, quality,
+                                               any(r is not None for r in ref_snapshots))
     try:
         img_cfg = _gen_img_cfg(model, p.aspect, p.resolution, quality, p.custom_w, p.custom_h,
                                p.openai_bg_transparent, ref_snapshots, p.complexity,
@@ -8826,38 +8861,76 @@ def _personal_route():
 # so models opening and closing on Atlas need no update. A copy on disk covers a start without the internet.
 ATLAS_STALE_S = 600             # older than this -> fetched again right before sending
 ATLAS_REFRESH_S = 1800          # while the app runs in Atlas mode
+ATLAS_FAIL_WAIT_S = 60          # after a failed fetch, not again before this (a dead address is not waited on per job)
 _atlas_lock = threading.Lock()
 _atlas_fetch_lock = threading.Lock()
-_atlas = {"cat": None, "at": 0.0}
+_atlas = {"cat": None, "at": 0.0, "failed_at": 0.0, "bg": False}
+
+
+def _atlas_due(force=False):
+    """Whether the list should be fetched now: old (or missing) and not just failed - or asked for."""
+    if force:
+        return True
+    with _atlas_lock:
+        if _atlas["cat"] is not None and time.time() - _atlas["at"] < ATLAS_STALE_S:
+            return False
+        return time.time() - _atlas["failed_at"] >= ATLAS_FAIL_WAIT_S
 
 
 def _atlas_refresh(force=False):
     """Fetch the list again (unless fresh and not forced). On failure keep what is held, else the disk copy."""
-    with _atlas_lock:
-        fresh = _atlas["cat"] is not None and time.time() - _atlas["at"] < ATLAS_STALE_S
-    if fresh and not force:
+    if not _atlas_due(force):
         return
+    asked = time.time()
     with _atlas_fetch_lock:
+        # Another caller may have fetched it while this one waited for the lock: one fetch is enough.
+        with _atlas_lock:
+            fetched_meanwhile = _atlas["cat"] is not None and _atlas["at"] >= asked
+        if fetched_meanwhile or not _atlas_due(force):
+            return
         try:
             cat = _atlas_mod.fetch_catalog()
         except Exception as e:
             state.log("Atlas list not fetched: %s" % type(e).__name__)
             with _atlas_lock:
+                _atlas["failed_at"] = time.time()
                 if _atlas["cat"] is None:
                     _atlas["cat"] = _atlas_mod.load_cached(_user_data_dir())
                     _atlas["at"] = time.time() if _atlas["cat"] else 0.0
             return
         with _atlas_lock:
-            _atlas["cat"], _atlas["at"] = cat, time.time()
+            _atlas["cat"], _atlas["at"], _atlas["failed_at"] = cat, time.time(), 0.0
         try:
             _atlas_mod.save_cached(_user_data_dir(), cat)
         except Exception:
             pass
 
 
-def _atlas_catalog():
-    """The list to send by: fetched again first when it is older than ATLAS_STALE_S."""
-    _atlas_refresh(force=False)
+def _atlas_refresh_bg():
+    """_atlas_refresh on its own thread, one at a time."""
+    with _atlas_lock:
+        if _atlas["bg"]:
+            return
+        _atlas["bg"] = True
+
+    def run():
+        try:
+            _atlas_refresh(force=False)
+        finally:
+            with _atlas_lock:
+                _atlas["bg"] = False
+    threading.Thread(target=run, daemon=True).start()
+
+
+def _atlas_catalog(block=False):
+    """The list to send by. block=False (a request from the window): what is held right away, and an old one is
+    fetched again in the background - a click never waits on Atlas (a slow list left Generate unanswered, and the
+    second click queued a second, billed batch). block=True (the worker, right before a picture goes out):
+    fetched first when old, so the last check is against Atlas's latest list."""
+    if block:
+        _atlas_refresh(force=False)
+    elif _atlas_due(False):
+        _atlas_refresh_bg()
     with _atlas_lock:
         return _atlas["cat"]
 
@@ -8988,7 +9061,9 @@ def _personal_recheck():
         key = k.get("key") or ""
         new = dict(k)
         new.pop("company", None)             # written by the first builds of 2026-11-23, no longer used
-        if new.get("state") == "unchecked":
+        # An Atlas key marked rejected is checked again too: a build from before the Atlas switch reads this
+        # record, does not know "atlas" and marks it rejected - the free balance call puts that right.
+        if new.get("state") == "unchecked" or (prov == "atlas" and new.get("state") == "rejected" and key):
             v = _pk.verify(prov, key, ark_models=_personal_ark_models() if prov == "ark" else None)
             if v["result"] == "ok":
                 new.update(state="ok", models_off=v["models_off"], checked_at=_pk.now_iso())
@@ -9033,6 +9108,8 @@ def _personal_hint(err):
     """The personal edition explains the provider refusals people hit with their own accounts."""
     if not _ed.PERSONAL or not err:
         return err
+    if "아틀라스" in err:
+        return err                  # the Atlas path already says it in these words (a second "키가 거절됐어요" doubled it)
     low = err.lower()
     if "organization must be verified" in low:
         return "OpenAI 조직 인증이 필요해요 — platform.openai.com 설정 > Organization 에서 인증해 주세요 (%s)" % err
@@ -9088,8 +9165,11 @@ def api_personal_route():
     if route not in _pk.ROUTES:
         return jsonify({"ok": False, "error": "bad_route"})
     with _personal_lock:
-        if _personal["phase"] == "loading":
-            return jsonify({"ok": False, "error": "loading"})
+        phase = _personal["phase"]
+    if phase != "ready":
+        # Loading, or the vault could not be opened yet: switching now would write a record without the saved
+        # keys over them. Only a vault that was read may be switched.
+        return jsonify({"ok": False, "error": "loading" if phase == "loading" else "vault_unreadable"})
     if _personal_update(lambda rec: rec.__setitem__("route", route)) is False:
         return jsonify({"ok": False, "error": "vault_failed"})
     if route == "atlas":

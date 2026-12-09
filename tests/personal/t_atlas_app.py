@@ -130,6 +130,29 @@ os.environ["NANOBANANA_TEST_ATLAS_BASE"] = fake.base
 check("nothing went anywhere but the stand-in Atlas",
       all(u.startswith(fake.base) or u.startswith("http://127.0.0.1:9") for u in opened), [u for u in opened if not u.startswith(fake.base)][:3])
 
+# review fixes (2026-12-09)
+# the vault could not be opened yet: switching would have written a record without the keys over them
+before = sorted((PK.load(dd)[1] or {}).get("keys") or {})
+with A._personal_lock:
+    A._personal["phase"] = "unreadable"
+r = c.post("/api/personal/route", headers=H, json={"route": "direct"}).get_json()
+with A._personal_lock:
+    A._personal["phase"] = "ready"
+after = sorted((PK.load(dd)[1] or {}).get("keys") or {})
+check("vault not opened: the switch is refused and the saved keys stay", r.get("ok") is False and r.get("error") == "vault_unreadable"
+      and before == after and "atlas" in after, (r, before, after))
+
+
+# a build from before the switch marks the Atlas key rejected (it does not know "atlas"): checked again at start
+def _reject(rec):
+    rec["keys"]["atlas"]["state"] = "rejected"
+
+
+A._personal_update(_reject)
+A._personal_recheck()
+check("an Atlas key marked rejected is checked again at start (free) -> ok",
+      c.get("/api/personal/keys", headers=H).get_json()["keys"]["atlas"]["state"] == "ok")
+
 r = run_py("company", "import app as A\nA._init_keys = lambda: None\nA.init_app()\n"
            "cl = A.app.test_client()\n"
            "print(json.dumps([cl.post('/api/personal/route', json={'route': 'atlas'}, headers={'X-NB-Token': A.CSRF_TOKEN}).status_code,"

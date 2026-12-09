@@ -245,6 +245,51 @@ if (EDITION === "company") {
   $("modelSelect").value = "gpt-image-2"; onModelChange();
   R.model_change = { res: $("resolutionSelect").value, aspect: $("aspectSelect").value, want: { ..._routeWant } };
 
+  // ---- review fixes (2026-12-09)
+  const qv = () => ({ shown: $("qualitySelect").value, pick: _qualityPick, want: _routeWant.quality });
+  // a chosen Quality Atlas lacks (gpt-image-2 auto): shown = sent = high, auto remembered, back in direct mode
+  _modelPrefs = { hidden: [], default_res: {}, default_quality: {}, keep_panel: false };
+  toggle("direct");
+  show("gpt-image-2", "1K", "1:1");
+  _qualityPick = "auto";
+  applyModelSpec("gpt-image-2", { resolution: "1K", aspect: "1:1", count: "1", quality: "auto", complexity: "high", output_format: "png" });
+  R.q1_direct = qv();
+  toggle("atlas");
+  R.q1_atlas = qv();
+  toggle("direct");
+  R.q1_back = qv();
+  // never chosen, the model setting starts gpt-image-2 on auto: Atlas pins high, direct goes back to "never chosen"
+  _modelPrefs.default_quality = { "gpt-image-2": "auto" };
+  _qualityPick = "";
+  show("gpt-image-2", "1K", "1:1");
+  R.q3_direct = qv();
+  toggle("atlas");
+  R.q3_atlas = qv();
+  toggle("direct");
+  R.q3_back = qv();
+  _modelPrefs.default_quality = {};
+  // "keep panel": 2.6 at max -> gpt-image-2 shows and sends high, max remembered -> back to 2.6 at max
+  _modelPrefs.keep_panel = true;
+  toggle("atlas");
+  _qualityPick = "max";
+  show("gpt-image-2.6-sunburst", "4K", "16:9");
+  $("modelSelect").value = "gpt-image-2"; onModelChange();
+  R.q2 = qv();
+  $("modelSelect").value = "gpt-image-2.6-sunburst"; onModelChange();
+  R.q2_back = qv();
+  _modelPrefs.keep_panel = false; _qualityPick = "";
+  // mid tab switch (activePid already the new tab, its values not in yet): no refit, nothing saved
+  show("gpt-image-2.6-flare", "1K", "1:1");
+  _routeSaveQueued = false; _panelPid = "A"; activePid = "B"; refCount = 1;
+  _reapplyPanel();
+  R.switch_gap = { saved: _routeSaveQueued, aspect: $("aspectSelect").value };
+  _panelPid = null; activePid = null; refCount = 0;
+  // the model settings window lists the direct values even in Atlas mode (saving it keeps them)
+  openModelPrefs();
+  const rowOf = m => $("modelPrefsRows").children.find(r => r.children[2] && r.children[2].dataset.model === m);
+  R.prefs_nb2_512 = [...rowOf("gemini-3.1-flash-image").children[2].options].map(o => o.value).includes("512px");
+  R.prefs_gpt2_auto = [...rowOf("gpt-image-2").children[3].options].map(o => o.value).includes("auto");
+
   // Load setup / a saved tab (Task 7): the tab's values come back, fitted, the route is not touched
   let settings = null;
   api = async (url) => url === "/api/settings" ? settings : { ok: true };
@@ -270,6 +315,11 @@ if (EDITION === "company") {
       settings = { ...base, model: "gpt-image-2.6-sunburst", aspect: "3:2", resolution: "1K", route_want: {} };
       await loadSettings();
       R.load_direct = { res: $("resolutionSelect").value, aspect: $("aspectSelect").value, want: { ..._routeWant } };
+      // a tab without references opened after one with them: fitted by its own count (the server says it)
+      _route = "atlas"; refCount = 1; toasts.length = 0;
+      settings = { ...base, model: "gpt-image-2.6-flare", aspect: "1:1", resolution: "1K", route_want: {}, ref_count: 0 };
+      await loadSettings();
+      R.own_refs = { aspect: $("aspectSelect").value, toasts: toasts.length, refCount };
     } catch (e) { R.error = String(e && e.stack || e).slice(0, 600); }
     console.log(JSON.stringify(R));
   })();
@@ -349,6 +399,23 @@ check("a saved tab that remembers 16:9: kept, not said again, nothing to save",
 check("...opened in direct mode: 16:9 again and saved", o.get("load_saved_direct") == {"aspect": "16:9", "want": {}, "save_queued": True},
       o.get("load_saved_direct"))
 check("an Atlas card in direct mode: as saved", o.get("load_direct") == {"res": "1K", "aspect": "3:2", "want": {}}, o.get("load_direct"))
+
+# review fixes (2026-12-09)
+check("Quality chosen auto (gpt-image-2) -> Atlas shows and sends high, auto remembered",
+      o.get("q1_direct", {}).get("shown") == "auto" and o.get("q1_atlas") == {"shown": "high", "pick": "high", "want": "auto"},
+      (o.get("q1_direct"), o.get("q1_atlas")))
+check("...back in direct mode: auto again, nothing remembered", o.get("q1_back") == {"shown": "auto", "pick": "auto"}, o.get("q1_back"))
+check("never chosen, start value auto: Atlas pins high (sent), direct goes back to 'never chosen'",
+      o.get("q3_direct", {}).get("shown") == "auto" and o.get("q3_atlas") == {"shown": "high", "pick": "high", "want": "*"}
+      and o.get("q3_back") == {"shown": "auto", "pick": ""}, (o.get("q3_direct"), o.get("q3_atlas"), o.get("q3_back")))
+check("keep panel: max carried to gpt-image-2 -> high shown and sent, max remembered; back on 2.6 -> max",
+      o.get("q2") == {"shown": "high", "pick": "high", "want": "max"} and o.get("q2_back") == {"shown": "max", "pick": "max"},
+      (o.get("q2"), o.get("q2_back")))
+check("mid tab switch: no refit, nothing saved into the new tab", o.get("switch_gap") == {"saved": False, "aspect": "1:1"}, o.get("switch_gap"))
+check("model settings window keeps the direct start values in Atlas mode (512px, auto)",
+      o.get("prefs_nb2_512") is True and o.get("prefs_gpt2_auto") is True, (o.get("prefs_nb2_512"), o.get("prefs_gpt2_auto")))
+check("a tab is fitted by its own references (no wrong toast from the previous tab's)",
+      o.get("own_refs") == {"aspect": "1:1", "toasts": 0, "refCount": 0}, o.get("own_refs"))
 
 c = node("company")
 if c.get("error"):

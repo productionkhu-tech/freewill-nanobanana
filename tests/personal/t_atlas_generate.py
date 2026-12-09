@@ -68,6 +68,8 @@ def prediction(req):
     if not step:
         return 404, {"code": 404, "msg": "not found"}
     _, status, extra = step
+    if status == "http401":
+        return 401, {"code": 401, "msg": "unauthorized"}
     if status == "completed":
         return 200, {"code": 200, "data": {"id": pid, "status": "completed", "outputs": [fake.base + extra]}}
     if status == "processing":
@@ -208,4 +210,81 @@ if items:
 check("window batch saved with route / atlas ids / size", g.get("ok") and items and items[0].get("api_used") == "atlas"
       and gs.get("route") == "atlas" and gs.get("atlas_id") and gs.get("atlas_model") == "bytedance/seedream-v5.5/text-to-image"
       and gs.get("atlas_size") == "2048*2048", (g, gs))
+# ---------------------------------------------------------------- review fixes (2026-12-09)
+r, _ = run("seedream-5-5-261028", "1:1", "2K", refs=[None, png(64, 64), png(32, 32)], prompt="the cat from [Image 2] in the hat from [Image 3]")
+b = sent[0] if sent else {}
+check("empty slot: mentions follow their picture ([Image 2] -> image 1, [Image 3] -> image 2)",
+      b.get("prompt") == "the cat from image 1 in the hat from image 2" and len(b.get("reference_images", [])) == 2, b.get("prompt"))
+r, cfg = run("gpt-image-2.6-flare", "auto", "4K", refs=[png(90, 160)], quality="low")
+check("GPT auto + a 9:16 reference at 4K -> the 4K 9:16 size, not a bare auto", cfg["body"].get("size") == "2160x3840", cfg["body"].get("size"))
+cfg = A._gen_img_cfg("gpt-image-2.6-flare", "1:1", "1K", "low", 0, 0, True, [], "high", "svg")
+check("SVG: the hidden transparency box is not sent", "background" not in cfg["body"] and cfg["body"].get("output_format") == "svg", cfg["body"])
+try:
+    A._gen_img_cfg("gpt-image-2", "1:1", "2K", "low", 0, 0, False, [Image.new("RGB", (8, 8))] * 12, "high", "png")
+    too_many = "queued"
+except A._atlas_mod.Refused as e:
+    too_many = str(e)
+check("more references than Atlas takes -> refused before queueing, in words", "레퍼런스 12장" in too_many and "10장까지" in too_many, too_many)
+r, _ = run("seedream-5-5-261028", "1:1", "2K", steps=[("ok", "http401", None)])
+check("401 while waiting for an accepted job -> may be billed, job id kept", r.get("status") == "failed" and r.get("maybe_billed")
+      and r.get("atlas_id") == "p1" and len(sent) == 1, r)
+with A._personal_lock:
+    A._personal["rec"]["keys"]["atlas"]["state"] = "ok"
+r, _ = run("seedream-5-5-261028", "1:1", "2K", steps=[("http", 400, "bad key " + K)])
+check("the key never shows in an error, even when Atlas repeats it", K not in r.get("error", "") and "***" in r.get("error", ""), r.get("error"))
+check("start Quality Atlas lacks (gpt-image-2 auto) -> the window's pick (high); a chosen one is left alone",
+      A._atlas_mod.fit_start_quality(A._atlas_catalog(), "gpt-image-2", "auto", False) == "high"
+      and A._atlas_mod.fit_start_quality(A._atlas_catalog(), "gpt-image-2", "max", False) == "high"
+      and A._atlas_mod.fit_start_quality(A._atlas_catalog(), "gpt-image-2.6-flare", "max", False) == "max")
+
+# a stale list is fetched in the background: Generate answers at once (a slow answer made people click twice)
+_list_route = fake.routes[("GET", "/api/v1/models")]
+list_calls = []
+
+
+def slow_list(req):
+    list_calls.append(1)
+    time.sleep(3)
+    return 200, LIST
+
+
+fake.routes[("GET", "/api/v1/models")] = slow_list
+with A._atlas_lock:
+    A._atlas["at"] = 0.0
+    A._atlas["failed_at"] = 0.0
+c.post("/api/settings", headers=H, json={"model": "seedream-5-5-261028", "aspect": "1:1", "resolution": "2K", "count": 1,
+                                        "fixed_prompt": "a red apple"})
+t0 = time.time()
+g = c.post("/api/generate", headers=H, json={"prompt": "a red apple"}).get_json()
+took = time.time() - t0
+check("stale list: /api/generate answers without waiting for Atlas", g.get("ok") and took < 1.5, (round(took, 2), g))
+deadline = time.time() + 30
+while time.time() < deadline and st.get_queue_outstanding():
+    time.sleep(0.2)
+time.sleep(3.5)
+# a dead list address is not asked again for every call
+fake.routes[("GET", "/api/v1/models")] = lambda req: (list_calls.append(1) or (500, {"msg": "down"}))
+with A._atlas_lock:
+    A._atlas["at"] = 0.0
+    A._atlas["failed_at"] = 0.0
+list_calls.clear()
+for _ in range(5):
+    A._atlas_catalog(block=True)
+check("list down: one fetch, then a pause (not one per call)", len(list_calls) == 1, len(list_calls))
+fake.routes[("GET", "/api/v1/models")] = _list_route
+with A._atlas_lock:
+    A._atlas["failed_at"] = 0.0
+A._atlas_refresh(force=True)
+
+# Nano Banana with only the Atlas key: no Google client needed
+c.post("/api/settings", headers=H, json={"model": "gemini-nano-banana-2.1", "aspect": "1:1", "resolution": "1K", "count": 1,
+                                        "fixed_prompt": "a red apple"})
+plan[:] = []
+sent.clear()
+g = c.post("/api/generate", headers=H, json={"prompt": "a red apple"}).get_json()
+deadline = time.time() + 30
+while time.time() < deadline and st.get_queue_outstanding():
+    time.sleep(0.2)
+check("Nano Banana with only an Atlas key: queued and sent to Atlas", g.get("ok") and any(b.get("model") == "google/nano-banana-2.1/text-to-image" for b in sent),
+      (g, [b.get("model") for b in sent]))
 done()

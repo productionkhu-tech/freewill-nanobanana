@@ -933,19 +933,32 @@ async function saAccessToken(email, privateKeyPem, scope) {
  * 그리고 시트가 만든 행(source='sheet')만 건드린다 — 관리자 페이지에서 손으로
  * 추가한 건 시트에 없다고 해서 조용히 내려가면 안 된다.
  */
+/*
+ * 시트에서 읽는 행 수의 상한. 예전엔 프로젝트 500행 · 팀 200행이었는데, 그 아래로 넘친 행은
+ * "시트에서 빠진 것" 으로 보여 보관으로 내려가고 새 프로젝트는 앱 목록에 안 떴다 — 아무 경고도
+ * 없이. 빈 행은 API 가 돌려주지 않으니 넉넉히 잡아도 비용이 없다. 그래도 닿으면 동기화를
+ * 멈춘다(관리자 페이지에 빨간 '실패' 로 뜬다): 상한 밖의 건을 보관으로 내리는 것보다 낫다.
+ */
+const SHEET_PJ_ROWS = 3000;
+const SHEET_TEAM_ROWS = 1000;
+
 async function syncSheets(env, force) {
   const token = await googleToken(env);
   const sid = env.GS_SHEET_ID;
   if (!sid) throw new Error("GS_SHEET_ID not set");
   const url = "https://sheets.googleapis.com/v4/spreadsheets/" + sid +
-    "/values:batchGet?ranges=" + encodeURIComponent("Project_Status!A2:I500") +
-    "&ranges=" + encodeURIComponent("config_teams!A2:A200");
+    "/values:batchGet?ranges=" + encodeURIComponent("Project_Status!A2:I" + (SHEET_PJ_ROWS + 1)) +
+    "&ranges=" + encodeURIComponent("config_teams!A2:A" + (SHEET_TEAM_ROWS + 1));
   const r = await fetch(url, { headers: { Authorization: "Bearer " + token } });
   const d = await r.json();
   if (!d.valueRanges) throw new Error("sheet read failed: " + JSON.stringify(d).slice(0, 160));
 
   const projRows = d.valueRanges[0].values || [];
   const teamRows = d.valueRanges[1].values || [];
+  if (projRows.length >= SHEET_PJ_ROWS || teamRows.length >= SHEET_TEAM_ROWS) {
+    throw new Error("시트 행이 읽는 범위 끝(프로젝트 " + SHEET_PJ_ROWS + " · 팀 " + SHEET_TEAM_ROWS +
+                    "행)에 닿아 동기화를 멈췄습니다 - worker.js 의 SHEET_PJ_ROWS/SHEET_TEAM_ROWS 를 늘릴 것");
+  }
   const now = nowIso();
 
   // 시트가 그대로면 D1 에 아무것도 쓰지 않는다. 1분마다 38행씩 덮어쓰면
@@ -1264,7 +1277,7 @@ svg.chart text{fill:var(--tx2);font-size:10px}
 
   <div class="health" id="health"></div>
 
-  <div class="period"><span class="range" id="periodText">—</span><span class="len" id="periodLen"></span></div>
+  <div class="period"><span class="range" id="periodText">—</span><span class="len" id="periodLen"></span><span class="len" title="사용량의 날짜는 세계 표준시(UTC) 기준입니다. 0시~9시에 만든 이미지는 전날로 잡힙니다. 업체 청구서도 UTC 날짜라 맞춰 보기 쉽습니다.">· 날짜는 한국 시각 오전 9시에 바뀝니다</span></div>
   <div class="kpis" id="kpis"></div>
 
   <div class="card">
@@ -1420,12 +1433,16 @@ function show(which) {
 
 /* ---- 기간 ---- */
 const iso = d => d.toISOString().slice(0, 10);
+// 사용량의 day 는 UTC 날짜다(한국 시각 오전 9시에 바뀐다). 그래서 오늘도, 달·해의 첫날도
+// 전부 UTC 로 잡는다. 예전엔 달·해만 한국 시각으로 잡아서 1일 0~9시에 '이번 달' 이
+// "12월 1일 ~ 11월 30일" 처럼 거꾸로 잡혀 빈 화면이 됐다 (1월 1일 새벽의 '올해' 도).
 function presetRange(k) {
-  const now = new Date(), y = now.getFullYear(), m = now.getMonth();
+  const now = new Date(), y = now.getUTCFullYear(), m = now.getUTCMonth(), d = now.getUTCDate();
+  const back = n => iso(new Date(Date.UTC(y, m, d - n)));
   if (k === "thisMonth") return [iso(new Date(Date.UTC(y, m, 1))), iso(now)];
   if (k === "lastMonth") return [iso(new Date(Date.UTC(y, m - 1, 1))), iso(new Date(Date.UTC(y, m, 0)))];
-  if (k === "d7")  { const s = new Date(now); s.setDate(s.getDate() - 6); return [iso(s), iso(now)]; }
-  if (k === "d30") { const s = new Date(now); s.setDate(s.getDate() - 29); return [iso(s), iso(now)]; }
+  if (k === "d7")  return [back(6), iso(now)];
+  if (k === "d30") return [back(29), iso(now)];
   if (k === "year") return [iso(new Date(Date.UTC(y, 0, 1))), iso(now)];
   return ["2000-01-01", iso(now)];
 }
@@ -1627,7 +1644,7 @@ async function loadHealth() {
   el.innerHTML =
       hs(syncCls, "시트 동기화", syncTxt, agoText(sm) + " 확인")
     + hs("", "사용량 수집", "마지막 기록", agoText(um))
-    + hs("", "오늘", nf(d.usage.today_images) + "장", "")
+    + hs("", "오늘", nf(d.usage.today_images) + "장", "오전 9시부터")
     + hs(d.fx ? "" : "warn", "환율", d.fx ? (nf(Math.round(d.fx.usd_krw)) + "원") : "없음",
          d.fx ? d.fx.day : "");
 }
@@ -1741,8 +1758,9 @@ async function loadSync() {
   const el = document.getElementById("syncLast");
   const l = d && d.last;
   if (!l) { el.textContent = "아직 동기화한 적이 없습니다."; return; }
-  const when = String(l.at || "").replace("T", " ");
-  const chg = String(l.changed_at || "").replace("T", " ");
+  // 서버 시각은 UTC 라 그대로 쓰면 9시간 늦게 보인다. PC 탭처럼 한국 시각으로.
+  const when = kst(l.at);
+  const chg = kst(l.changed_at);
   if (!l.ok) {
     el.innerHTML = '<span class="err">마지막 시도 ' + esc(when) + ' 실패 &mdash; '
                  + esc(l.detail || "") + '</span>';

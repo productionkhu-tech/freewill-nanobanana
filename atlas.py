@@ -387,7 +387,10 @@ def translate(cat, model, *, aspect, resolution, quality="", complexity="", bg_t
         probe[c["ref_field"]] = ["x"]
     check(cat, atlas_model, probe)
     return {"route": "atlas", "atlas_model": atlas_model, "family": fam, "body": body, "size": size,
-            "background": body.get("background"), "ref_field": c["ref_field"], "max_refs": c["max_refs"]}
+            "background": body.get("background"), "ref_field": c["ref_field"], "max_refs": c["max_refs"],
+            # read by the app's queue like the direct img_cfg (file kind, the card's quality)
+            "output_format": body.get("output_format", "png"),
+            **({"quality": body["quality"]} if "quality" in body else {})}
 
 
 def check(cat, atlas_model, body):

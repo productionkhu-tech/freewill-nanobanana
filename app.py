@@ -547,18 +547,25 @@ def _b64_len(n):
 
 
 def _seedream_ref_url(png_bytes, log=None):
+    """The data URL for one Seedream reference (BytePlus: 30 MiB, 6000x6000) - see _fit_ref_data_url."""
+    return _fit_ref_data_url(png_bytes, SEEDREAM_REF_MAX_B64, SEEDREAM_REF_MAX_PX, log, "Seedream")
+
+
+def _fit_ref_data_url(png_bytes, max_b64, max_px=None, log=None, label="Seedream"):
     """The data URL for one reference. Within the limits it is the PNG exactly as before; over them the
     picture is made to fit: too many pixels -> scaled down (PNG when that is enough - lines and text stay
     clean); still too big -> an opaque picture goes JPEG quality 95 at full size if that fits, a transparent
-    one stays PNG (rule 12); then scaled down step by step until it fits. The colour profile goes along."""
+    one stays PNG (rule 12); then scaled down step by step until it fits. The colour profile goes along.
+    max_b64: the base64 text's length limit; max_px: w*h limit or None. Shared by Seedream and Atlas."""
     global _seedream_fit_runs
     import hashlib
+    lim_b64, lim_px = int(max_b64), int(max_px or 10 ** 12)
     with Image.open(io.BytesIO(png_bytes)) as probe:
         w, h = probe.size
-    small_file = _b64_len(len(png_bytes)) <= SEEDREAM_REF_MAX_B64
-    if small_file and w * h <= SEEDREAM_REF_MAX_PX:
+    small_file = _b64_len(len(png_bytes)) <= lim_b64
+    if small_file and w * h <= lim_px:
         return "data:image/png;base64," + base64.b64encode(png_bytes).decode("ascii")
-    key = hashlib.sha1(png_bytes).hexdigest()
+    key = "%s:%d:%d" % (hashlib.sha1(png_bytes).hexdigest(), lim_b64, lim_px)
     with _seedream_ref_lock:
         hit = _seedream_ref_cache.get(key)
         if hit:
@@ -577,8 +584,8 @@ def _seedream_ref_url(png_bytes, log=None):
         alpha = im.mode == "RGBA" and im.getchannel("A").getextrema()[0] < 255
         if not alpha and im.mode != "RGB":
             im = _to_rgb_flatten(im)
-        if w * h > SEEDREAM_REF_MAX_PX:
-            f = (SEEDREAM_REF_MAX_PX * 0.98 / float(w * h)) ** 0.5
+        if w * h > lim_px:
+            f = (lim_px * 0.98 / float(w * h)) ** 0.5
             im = im.resize((max(15, int(w * f)), max(15, int(h * f))), Image.LANCZOS)
 
         def encode(pic, as_png):
@@ -592,11 +599,11 @@ def _seedream_ref_url(png_bytes, log=None):
 
         as_png = alpha or small_file           # only too many pixels: a smaller PNG is enough
         data = encode(im, as_png)
-        if as_png and not alpha and _b64_len(len(data)) > SEEDREAM_REF_MAX_B64:
+        if as_png and not alpha and _b64_len(len(data)) > lim_b64:
             as_png = False
             data = encode(im, False)
-        while _b64_len(len(data)) > SEEDREAM_REF_MAX_B64 and min(im.size) > 64:
-            f = min(0.95, (SEEDREAM_REF_MAX_B64 / float(_b64_len(len(data)))) ** 0.5 * 0.98)
+        while _b64_len(len(data)) > lim_b64 and min(im.size) > 64:
+            f = min(0.95, (lim_b64 / float(_b64_len(len(data)))) ** 0.5 * 0.98)
             im = im.resize((max(15, int(im.width * f)), max(15, int(im.height * f))), Image.LANCZOS)
             data = encode(im, as_png)
         fmt = "png" if as_png else "jpeg"
@@ -606,8 +613,9 @@ def _seedream_ref_url(png_bytes, log=None):
             while len(_seedream_ref_cache) > _SEEDREAM_REF_CACHE_MAX:
                 _seedream_ref_cache.popitem(last=False)
     if log:
-        log("Seedream ref fitted to the 30 MiB limit: %dx%d PNG %.1f MiB -> %dx%d %s %.1f MiB"
-            % (w, h, len(png_bytes) / 2**20, im.width, im.height, fmt.upper(), len(data) / 2**20))
+        log("%s ref fitted to the %.0f MiB limit: %dx%d PNG %.1f MiB -> %dx%d %s %.1f MiB"
+            % (label, lim_b64 / 2**20, w, h, len(png_bytes) / 2**20, im.width, im.height,
+               fmt.upper(), len(data) / 2**20))
     return url
 
 
@@ -3196,7 +3204,109 @@ class AppState:
         return tries.end({"status": "failed", "index": idx, "seed": seed,
                           "error": "Max retries exceeded", "elapsed": time.time() - start})
 
+    # --- Atlas Cloud (personal edition, one key for every model) ---
+    def _generate_one_image_atlas(self, job, prompt, ref_payloads, model, img_cfg):
+        """submit -> wait -> download. Sent again only when the request was certainly not taken (429, 503, no
+        connection) or Atlas took it and then failed (Atlas refunds failed jobs). Never sent again when it may
+        have been taken (5xx, cut off after sending): there is no guard against a second, billed job."""
+        idx, seed = job["index"], job["seed"]
+        start = time.time()
+        fam = img_cfg.get("family")
+        atlas_model = img_cfg.get("atlas_model")
+
+        def fail(msg, **extra):
+            return dict({"status": "failed", "index": idx, "seed": seed, "error": msg,
+                         "elapsed": time.time() - start, "api_used": "atlas"}, **extra)
+
+        with _personal_lock:
+            key = ((_personal["rec"].get("keys") or {}).get("atlas") or {}).get("key") or ""
+        if not key:
+            return fail(_atlas_mod.LOCK_NO_KEY)
+        refs = [b for b in (ref_payloads or []) if b]
+        body = dict(img_cfg.get("body") or {}, model=atlas_model, prompt=_atlas_mod.prompt_for(fam, prompt))
+        if refs:
+            # Each picture within the model's own limit, all of them within Atlas's 50 MB request body.
+            per = int(ATLAS_BODY_B64_MAX / len(refs))
+            cap = min(ATLAS_REF_B64_MAX.get(fam, per), per)
+            try:
+                urls = [_fit_ref_data_url(b, cap, ATLAS_REF_MAX_PX.get(fam), self.log, "Atlas") for b in refs]
+            except Exception as e:
+                return fail("레퍼런스를 준비하지 못했어요 (%s) - 아무것도 보내지 않았어요" % type(e).__name__)
+            body[img_cfg.get("ref_field") or "images"] = urls
+        try:
+            _atlas_mod.check(_atlas_catalog(), atlas_model, body)
+        except _atlas_mod.Refused as e:
+            return fail("%s - 아무것도 보내지 않았어요" % e)
+        tries_left = ATLAS_MAX_TRIES
+        while tries_left > 0:
+            tries_left -= 1
+            if self.cancel_flag:
+                return {"status": "cancelled", "index": idx, "seed": seed}
+            try:
+                self.log(f"[{idx+1}] Atlas requesting ({atlas_model})...")
+                pid = _atlas_mod.submit(key, body)
+            except _atlas_mod.AtlasError as e:
+                if e.kind == "retry" and tries_left > 0:
+                    self.log(f"[{idx+1}] Atlas busy ({e}) - sending again")
+                    if not self.sleep_with_cancel(ATLAS_RETRY_DELAY_S + random.uniform(0, 1) * ATLAS_RETRY_DELAY_S):
+                        return {"status": "cancelled", "index": idx, "seed": seed}
+                    continue
+                return self._atlas_failure(e, fail)
+            self.log(f"[{idx+1}] Atlas job {pid}")
+            try:
+                outs = _atlas_mod.wait(key, pid, should_cancel=lambda: self.cancel_flag)
+                data = _atlas_mod.download(outs[0])
+            except _atlas_mod.AtlasError as e:
+                if e.kind == "failed" and tries_left > 0:
+                    self.log(f"[{idx+1}] Atlas job {pid} failed ({e}) - refunded, sending again")
+                    if not self.sleep_with_cancel(ATLAS_FAILED_RETRY_S):
+                        return {"status": "cancelled", "index": idx, "seed": seed}
+                    continue
+                if e.kind == "cancelled":
+                    self.log(f"[{idx+1}] Stopped while Atlas job {pid} was running - Atlas has no cancel, "
+                             "it may still be billed")
+                    return {"status": "cancelled", "index": idx, "seed": seed, "maybe_billed": True,
+                            "atlas_id": pid}
+                return self._atlas_failure(e, fail, pid)
+            out = {"status": "success", "index": idx, "seed": seed, "elapsed": time.time() - start,
+                   "api_used": "atlas", "atlas_model": atlas_model, "atlas_id": pid, "usage": None}
+            if body.get("output_format") == "svg":
+                return dict(out, image=None, raw=data, ext="svg")
+            try:
+                pil = _to_display_image(Image.open(io.BytesIO(data)))
+            except Exception:
+                return fail("아틀라스 결과를 그림으로 읽지 못했어요 (작업 %s)" % pid, maybe_billed=True, atlas_id=pid)
+            out["image"] = pil
+            if "background" in body:
+                alpha = pil.mode in ("RGBA", "LA") and pil.getchannel("A").getextrema()[0] < 255
+                out["background"] = "transparent" if alpha else "opaque"
+            return out
+        return fail("아틀라스에서 계속 실패했어요 (실패한 작업은 환불돼요)")
+
+    def _atlas_failure(self, e, fail, pid=None):
+        kind = e.kind
+        if kind == "auth":
+            _personal_mark_rejected("atlas")
+            return fail("아틀라스 키가 거절됐어요 - 내 키에서 다시 넣어 주세요 (%s)" % e)
+        if kind == "balance":
+            return fail("아틀라스 잔액이 부족해요 - 콘솔에서 충전해 주세요 (%s)" % e)
+        if kind == "moderation":
+            return fail("검수에서 거절됐어요 (%s)" % e)
+        if kind == "refused":
+            if e.status == 404:
+                threading.Thread(target=_atlas_refresh, kwargs={"force": True}, daemon=True).start()
+            return fail("아틀라스가 요청을 받지 않았어요 (%s)" % e)
+        if kind == "maybe_billed":
+            return fail("아틀라스가 답하지 않았어요 - 접수됐을 수 있어 다시 보내지 않았어요 (%s)" % e, maybe_billed=True)
+        if kind == "lost_result":
+            return fail("결과를 받지 못했어요 - 값이 나갔을 수 있어요 (작업 %s, %s)" % (pid or "?", e),
+                        maybe_billed=True, atlas_id=pid)
+        return fail("아틀라스 생성이 실패했어요 (%s)" % e)
+
     def generate_one_image(self, job, prompt, ref_payloads, model, img_cfg, modalities):
+        if (img_cfg or {}).get("route") == "atlas":
+            # Decided when the batch was queued (the img_cfg snapshot): switching later does not move it.
+            return self._generate_one_image_atlas(job, prompt, ref_payloads, model, img_cfg)
         if model in OPENAI_MODEL_IDS:
             return self._generate_one_image_openai(job, prompt, ref_payloads, model, img_cfg)
         if model in SEEDREAM_MODEL_IDS:
@@ -3652,6 +3762,12 @@ class AppState:
                         # can come back cut out, and the grid should show that.
                         if result.get("background"):
                             gen_settings["background_returned"] = str(result["background"])
+                        if result.get("api_used") == "atlas":
+                            # Which Atlas model and job made it (the job id finds it in Atlas's console).
+                            _cfg_a = job.get("img_cfg") or {}
+                            gen_settings.update(route="atlas", atlas_model=result.get("atlas_model", ""),
+                                                atlas_id=result.get("atlas_id", ""),
+                                                atlas_size=str(_cfg_a.get("size") or ""))
                         # A GIF ignores the tab's ratio and 1K/2K/4K: Load gets those
                         # back as they were, while the card shows what the file really is.
                         card_aspect, card_res = aspect, resolution
@@ -5728,6 +5844,14 @@ def _gen_img_cfg(model, aspect, resolution, quality, custom_w, custom_h, bg_tran
                  gif_size=None, gif_frames=None, gif_frame_ms=None):
     """The provider-specific size/quality block for one batch — shared by the
     window and the agent path so the two can never disagree about a size."""
+    if _ed.PERSONAL and _personal_route() == "atlas":
+        # One Atlas key for every model (personal edition). Raises atlas.Refused for a value Atlas does not
+        # take - the window shows why and nothing is queued (never a different value instead).
+        snaps = [r for r in (ref_snapshots or []) if r is not None]
+        return _atlas_mod.translate(_atlas_catalog(), model, aspect=aspect, resolution=resolution,
+                                    quality=quality or "", complexity=complexity or "",
+                                    bg_transparent=bool(bg_transparent), output_format=output_format or "png",
+                                    has_refs=bool(snaps), ref_size=(snaps[0].size if snaps else None))
     if model in OPENAI_MODEL_IDS and output_format == "gif" and "gif" in openai_formats(model):
         # The frame size is the size. The ratio and resolution menus don't apply.
         size, frames, frame_ms = gif_clamp(gif_size, gif_frames, gif_frame_ms)
@@ -5889,9 +6013,12 @@ def _start_generate_window():
     ref_payloads = [p.ref_image_to_bytes(r) if r is not None else None for r in ref_snapshots]
     # 화면은 GPT 에서 늘 실제 값을 보낸다. 고른 적 없는 탭이 그대로 오면 모델 설정 값으로 시작한다.
     quality = p.quality or (openai_start_quality(model, p.model_prefs) if model in OPENAI_MODEL_IDS else "")
-    img_cfg = _gen_img_cfg(model, p.aspect, p.resolution, quality, p.custom_w, p.custom_h,
-                           p.openai_bg_transparent, ref_snapshots, p.complexity,
-                           p.output_format, p.gif_size, p.gif_frames, p.gif_frame_ms)
+    try:
+        img_cfg = _gen_img_cfg(model, p.aspect, p.resolution, quality, p.custom_w, p.custom_h,
+                               p.openai_bg_transparent, ref_snapshots, p.complexity,
+                               p.output_format, p.gif_size, p.gif_frames, p.gif_frame_ms)
+    except _atlas_mod.Refused as e:
+        return jsonify({"ok": False, "error": str(e)})
     return _enqueue_batch(
         p, model=model, providers=providers, prompt=prompt, count=count,
         # 카드에는 실제로 보낸 값을 남긴다(xhigh 를 고른 탭이 gpt-image-2 로 보내면 high).
@@ -8630,7 +8757,16 @@ import atlas as _atlas_mod
 PERSONAL_RETRY_S = 0.5          # vault not openable yet (right after logon): try again this often, 60 times
 _personal_lock = threading.Lock()
 _personal = {"phase": "loading", "rec": _pk.empty()}
-_PERSONAL_PROVIDER = {"openai": "openai", "seedream": "ark", "gemini": "studio", "studio": "studio"}
+_PERSONAL_PROVIDER = {"openai": "openai", "seedream": "ark", "gemini": "studio", "studio": "studio", "atlas": "atlas"}
+# Atlas: a request body is at most 50 MB (413 above); Nano Banana takes 7 MB a picture, Seedream 30 MB and
+# 6000x6000, GPT 50 MB. Base64 lengths, kept under the limits like the Seedream path (_fit_ref_data_url).
+ATLAS_BODY_B64_MAX = int(45 * 1024 * 1024)
+ATLAS_REF_B64_MAX = {"gemini": int(7 * 1024 * 1024 * 0.97), "seedream": SEEDREAM_REF_MAX_B64,
+                     "gpt": int(45 * 1024 * 1024)}
+ATLAS_REF_MAX_PX = {"seedream": SEEDREAM_REF_MAX_PX}
+ATLAS_MAX_TRIES = 5
+ATLAS_RETRY_DELAY_S = 10.0      # after 429 / 503 / no connection
+ATLAS_FAILED_RETRY_S = 3.0      # after an accepted job failed (refunded)
 _PERSONAL_NAME = {"Seedream": "BytePlus", "Gemini": "Google AI Studio"}
 
 

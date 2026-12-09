@@ -3835,6 +3835,7 @@ async function refreshGallery() {
       openai: { cls: "openai", text: " [G]" },
       seedream: { cls: "seedream", text: " [D]" },
       reve: { cls: "reve", text: " [R]" },
+      atlas: { cls: "atlas", text: " [A]" },     // personal edition, sent through Atlas Cloud
     };
     const bm = badgeMap[item.api_used] || badgeMap.studio;
     badge.className = "api-badge " + bm.cls;

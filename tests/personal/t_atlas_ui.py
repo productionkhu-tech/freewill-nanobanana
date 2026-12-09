@@ -278,6 +278,24 @@ if (EDITION === "company") {
   $("modelSelect").value = "gpt-image-2.6-sunburst"; onModelChange();
   R.q2_back = qv();
   _modelPrefs.keep_panel = false; _qualityPick = "";
+  // re-review: a Quality picked by hand in Atlas mode stays through a refit; a model change (keep off) starts over
+  toggle("direct");
+  show("gpt-image-2", "1K", "1:1");
+  _qualityPick = "auto";
+  applyModelSpec("gpt-image-2", { resolution: "1K", aspect: "1:1", count: "1", quality: "auto", complexity: "high", output_format: "png" });
+  toggle("atlas");
+  $("qualitySelect").value = "medium"; $("qualitySelect").fire("change");
+  $("resolutionSelect").value = "2K"; $("resolutionSelect").fire("change");
+  R.q_hand = qv();
+  toggle("direct");
+  R.q_hand_direct = qv();
+  show("gpt-image-2", "1K", "1:1");
+  _qualityPick = "auto";
+  applyModelSpec("gpt-image-2", { resolution: "1K", aspect: "1:1", count: "1", quality: "auto", complexity: "high", output_format: "png" });
+  toggle("atlas");
+  $("modelSelect").value = "gpt-image-2.6-flare"; onModelChange();
+  R.q_model = qv();
+  _qualityPick = ""; _routeWant = {};
   // mid tab switch (activePid already the new tab, its values not in yet): no refit, nothing saved
   show("gpt-image-2.6-flare", "1K", "1:1");
   _routeSaveQueued = false; _panelPid = "A"; activePid = "B"; refCount = 1;
@@ -411,6 +429,11 @@ check("never chosen, start value auto: Atlas pins high (sent), direct goes back 
 check("keep panel: max carried to gpt-image-2 -> high shown and sent, max remembered; back on 2.6 -> max",
       o.get("q2") == {"shown": "high", "pick": "high", "want": "max"} and o.get("q2_back") == {"shown": "max", "pick": "max"},
       (o.get("q2"), o.get("q2_back")))
+check("a Quality picked by hand on Atlas stays through a refit, and is kept in direct mode",
+      o.get("q_hand") == {"shown": "medium", "pick": "medium"} and o.get("q_hand_direct") == {"shown": "medium", "pick": "medium"},
+      (o.get("q_hand"), o.get("q_hand_direct")))
+check("model change (keep off): Quality starts over on the new model, nothing carried",
+      o.get("q_model") == {"shown": "max", "pick": ""}, o.get("q_model"))
 check("mid tab switch: no refit, nothing saved into the new tab", o.get("switch_gap") == {"saved": False, "aspect": "1:1"}, o.get("switch_gap"))
 check("model settings window keeps the direct start values in Atlas mode (512px, auto)",
       o.get("prefs_nb2_512") is True and o.get("prefs_gpt2_auto") is True, (o.get("prefs_nb2_512"), o.get("prefs_gpt2_auto")))

@@ -387,7 +387,7 @@ def translate(cat, model, *, aspect, resolution, quality="", complexity="", bg_t
             if output_format not in enum("output_format") or output_format == "gif":
                 raise Refused("output_format", output_format, c["formats"])
             body["output_format"] = output_format
-        if quality:
+        if quality and "quality" in fields:      # a model without the field on Atlas: nothing to send
             if quality not in enum("quality"):
                 raise Refused("quality", quality, enum("quality"))
             body["quality"] = quality

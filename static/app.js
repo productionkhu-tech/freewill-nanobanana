@@ -1119,7 +1119,7 @@ async function loadSettings() {
   const fp = document.getElementById("fixedPrompt");
   if (fp && typeof syncPromptHighlight === "function") syncPromptHighlight(fp);
   // 화면이 이제 이 탭의 값이다 — 아틀라스 맞춤 저장(_queueRouteSave)·다시 맞추기는 이 탭일 때만 돈다
-  _panelPid = pidAsked;
+  _panelPid = (PERSONAL && d.pid) ? d.pid : pidAsked;
   refreshApiStatus();
 }
 
@@ -1783,7 +1783,7 @@ function _routeFit(model, preserved) {
   // openai_start_quality, on the direct list). Atlas's list can lack it (gpt-image-2 has no auto; max carried
   // over by "keep panel"): then the shown one is pinned as the value sent, and the chosen one remembered.
   const pickBefore = _qualityPick;
-  if (direct.showQuality) {
+  if (direct.showQuality && (spec.qualities || []).length) {
     const app = prev.quality !== undefined ? (prev.quality === "*" ? "" : prev.quality) : _qualityPick;
     const effective = app || _qualityStart(model, direct);
     const list = spec.qualities || [];
@@ -2263,7 +2263,8 @@ function onModelChange() {
   if (keep) _rememberPanel();
   else _qualityPick = "";   // 스위치 켜짐: 모델을 바꾸면 그 모델의 시작값으로 돌아간다
   // 해상도는 새 모델을 따른다(아래 preferredResolution) — 아틀라스 때문에 붙들고 있던 해상도도 놓는다.
-  if (PERSONAL) delete _routeWant.resolution;
+  // keep_panel off: Quality starts over on the new model too - a value remembered for the old one does not follow.
+  if (PERSONAL) { delete _routeWant.resolution; if (!keep) delete _routeWant.quality; }
   const shown = {
     resolution: document.getElementById("resolutionSelect").value,
     quality: document.getElementById("qualitySelect").value,
@@ -6230,7 +6231,10 @@ document.getElementById("resolutionSelect").addEventListener("change", e => {
   if (atlasMode()) { delete _routeWant.resolution; _reapplyPanel(); }
 });
 document.getElementById("aspectSelect").addEventListener("change", () => { delete _routeWant.aspect; });
-document.getElementById("qualitySelect").addEventListener("change", e => { _qualityPick = e.target.value; });
+document.getElementById("qualitySelect").addEventListener("change", e => {
+  _qualityPick = e.target.value;
+  delete _routeWant.quality;     // picked by hand: nothing to bring back any more (as ratio / format)
+});
 document.getElementById("complexitySelect").addEventListener("change", e => { _panelWant.complexity = e.target.value; });
 ["aspectSelect", "resolutionSelect", "countSelect", "qualitySelect", "complexitySelect", "namingSwitch",
  "namingPrefix", "namingDelimiter", "namingIndexPrefix", "namingPadding"].forEach(id => {

@@ -3248,7 +3248,11 @@ class AppState:
             body[img_cfg.get("ref_field") or "images"] = urls
         rf = img_cfg.get("ref_field") or "images"
         try:
-            _atlas_mod.check(_atlas_catalog(block=True), atlas_model, body)
+            # The list held (the window checked the batch against it; an old one is fetched in the background):
+            # a slow list must not hold every picture and Stop. Fetched first only when there is none at all.
+            with _atlas_lock:
+                _have = _atlas["cat"] is not None
+            _atlas_mod.check(_atlas_catalog(block=not _have), atlas_model, body)
         except _atlas_mod.Refused as e:
             return fail("%s - 아무것도 보내지 않았어요" % e)
         tries_left = ATLAS_MAX_TRIES
@@ -4497,7 +4501,7 @@ def get_settings():
         "naming_padding": state.naming_padding,
         "gallery_columns": state.gallery_columns,
         "ref_limit": state.get_ref_limit(),
-        **({"route_want": dict(state.route_want or {}),
+        **({"pid": state.pid, "route_want": dict(state.route_want or {}),
             # Atlas mode fits the panel to the edit list when there are references: the tab's own count, so a
             # switch does not fit it by the previous tab's references first
             "ref_count": _tab_ref_count(state)} if _ed.PERSONAL else {}),

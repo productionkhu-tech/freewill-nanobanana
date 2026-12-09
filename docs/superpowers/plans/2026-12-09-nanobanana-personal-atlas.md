@@ -1,5 +1,11 @@
 # 개인판 아틀라스 클라우드 토글 Implementation Plan
 
+> **진행 상태 (2026-12-09 저녁):** Task 1~7 완료 → **v2026-12-0902 배포**(커밋 312f445~4ffd327). 아래 체크박스는 갱신하지 않았다 — 이 줄이 기준.
+> Task 8: 독립 검토 2회(1차 14건·2차 5건, 모두 재현 후 수정) · 아틀라스 공식 문서 대조 · 실제 공개 목록 대조 · 배포 · 업데이트 E2E 3경로 완료.
+> **실제 키 생성 시험(Task 8 Step 1~4)은 못 했다** — 충전된 키 없음(사용자 12/09 "공식 독스랑 똑같이 보내면 됨"). 계획과 다르게 간 것:
+> Task 7 의 `exe_personal` 확인은 "새 설치는 직통(회사 점 셋, Atlas 점 없음)" 으로, 레퍼런스는 400 이면 uploadMedia 로 올려 한 번 더(문서 대조에서 추가).
+> 정리된 결과는 [개인판_안내.md](../../../개인판_안내.md), 릴리스 기록은 `인수인계_2026-07-30_전체.md` 끝.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 개인판 '내 키' 에 직통 / 아틀라스 클라우드 토글과 아틀라스 키를 넣고, 아틀라스 모드에서 우리 앱의 이미지 모델을 아틀라스로 보낸다 — 열림·닫힘·받는 값은 아틀라스 공개 목록에서 자동으로.

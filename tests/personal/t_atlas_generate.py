@@ -287,4 +287,31 @@ while time.time() < deadline and st.get_queue_outstanding():
     time.sleep(0.2)
 check("Nano Banana with only an Atlas key: queued and sent to Atlas", g.get("ok") and any(b.get("model") == "google/nano-banana-2.1/text-to-image" for b in sent),
       (g, [b.get("model") for b in sent]))
+# a model that takes references as addresses only (Nano Banana Pro's docs: "List of URLs"): a 400 for the
+# inline pictures (no job, no charge) -> uploaded to Atlas's file store (docs/upload-files) -> sent once more
+uploads = []
+
+
+def upload_route(req):
+    uploads.append(req)
+    return 200, {"url": fake.base + "/up/%d.png" % len(uploads)}
+
+
+fake.routes[("POST", "/api/v1/model/uploadMedia")] = upload_route
+r, _ = run("gemini-3-pro-image", "1:1", "2K", refs=[png(64, 64)], steps=[("http", 400, "invalid images"), ("ok", "completed", "/out/opaque.png")])
+up = uploads[0] if uploads else None
+check("references refused inline -> uploaded (multipart, field 'file') and sent once more as addresses",
+      r.get("status") == "success" and len(sent) == 2 and len(uploads) == 1
+      and (sent[1].get("images") or [""])[0] == fake.base + "/up/1.png"
+      and up is not None and b'name="file"' in up.raw and b"\x89PNG" in up.raw
+      and up.headers.get("content-type", "").startswith("multipart/form-data; boundary=")
+      and up.headers.get("authorization") == "Bearer " + K, (r.get("error"), len(sent), len(uploads)))
+uploads.clear()
+r, _ = run("gemini-3-pro-image", "1:1", "2K", steps=[("http", 400, "bad prompt")])
+check("a 400 without references: not sent again, nothing uploaded", len(sent) == 1 and not uploads and r.get("status") == "failed",
+      (len(sent), len(uploads)))
+fake.routes[("POST", "/api/v1/model/uploadMedia")] = lambda req: (500, {"msg": "down"})
+r, _ = run("gemini-3-pro-image", "1:1", "2K", refs=[png(64, 64)], steps=[("http", 400, "invalid images")])
+check("upload fails -> says so, nothing billed, not sent again", len(sent) == 1 and "올리지 못했어요" in r.get("error", "")
+      and not r.get("maybe_billed"), r.get("error"))
 done()

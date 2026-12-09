@@ -598,6 +598,49 @@ def wait(key, pid, should_cancel=lambda: False, max_s=600, sleep=time.sleep, clo
         sleep(gap)
 
 
+def upload(key, data_url, timeout=120):
+    """One reference to Atlas's file store; the temporary address it gives back. Documented (docs/upload-files):
+    POST /api/v1/model/uploadMedia, multipart/form-data, the file in the `file` field, answer `url`. Used when a
+    model does not take the picture inline (Nano Banana Pro's docs describe its `images` as URLs only).
+    Uploading makes no job and bills nothing. Anything that is not a data: URL is returned as it is."""
+    import base64 as _b64
+    import uuid as _uuid
+    if not str(data_url).startswith("data:"):
+        return data_url
+    head, _, b64 = str(data_url).partition(",")
+    mime = head[5:].split(";")[0] or "application/octet-stream"
+    raw = _b64.b64decode(b64)
+    ext = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}.get(mime, "bin")
+    boundary = "----NanoBanana" + _uuid.uuid4().hex
+    body = (("--%s\r\nContent-Disposition: form-data; name=\"file\"; filename=\"reference.%s\"\r\n"
+             "Content-Type: %s\r\n\r\n" % (boundary, ext, mime)).encode("ascii") + raw
+            + ("\r\n--%s--\r\n" % boundary).encode("ascii"))
+    h = _headers(key)
+    h["Content-Type"] = "multipart/form-data; boundary=" + boundary
+    req = urllib.request.Request(api_base() + "/api/v1/model/uploadMedia", method="POST", data=body, headers=h)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            obj = json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        try:
+            eo = json.loads(e.read() or b"{}")
+        except Exception:
+            eo = {}
+        kind = _kind_for(e.code) if e.code in (401, 402) else "upload_failed"
+        raise AtlasError(kind, "upload: HTTP %d %s" % (e.code, _hide(_words(eo), key)), e.code)
+    except Exception as e:
+        raise AtlasError("upload_failed", "upload: no answer: %s" % type(e).__name__)
+    found = None
+    for place in (obj, obj.get("data") if isinstance(obj, dict) else None):
+        if isinstance(place, dict):
+            found = place.get("url") or place.get("download_url") or place.get("file_url")
+            if found:
+                break
+    if not found:
+        raise AtlasError("upload_failed", "upload: answer without an address")
+    return str(found)
+
+
 def download(url, tries=3, timeout=120, sleep=time.sleep):
     """The finished picture. No key goes with it - the result address is a plain public link."""
     last = None

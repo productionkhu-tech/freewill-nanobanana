@@ -265,6 +265,12 @@ launcher  → 본창이 화면에 뜬 뒤(shown) 스레드에서 mini_window.sta
             서버는 atlas.translate → check(스키마 대조)로 다시 막는다 — 다른 값으로 바꿔 보내지 않고 "아틀라스가 이 값을 받지 않아요: …" 로 거절, 큐에 안 들어간다.
             다시 보내기: 429·503·보내기 전 끊김만, 접수 뒤 failed/timeout(환불됨)도 다시. 500·502·504·응답 전 끊김은 '값이 나갔을 수 있음'으로 끝(중복 청구 방지).
             enable_sync_mode 안 씀. Stop 은 묻기만 멈춘다(아틀라스엔 취소가 없다). 갤러리 기록 route·atlas_model·atlas_id·atlas_size, 배지 [A]
+            (12/09 검토 뒤) 창의 요청은 목록을 기다리지 않는다 — 가진 목록으로 답하고 묵은 목록은 뒤에서 받는다(_atlas_catalog(block=False);
+            느린 목록 때문에 두 번 눌러 배치가 둘 생겼다). 작업 직전 대조만 block=True. 실패하면 60초 쉰다.
+            아틀라스 모드의 providers 는 ["atlas"](구글 키 없이 나노바나나). Quality 도 route_want 로 맞춘다("*" = 고른 적 없음),
+            서버도 고른 적 없는 시작값을 fit_start_quality 로 같은 규칙으로. 레퍼런스는 data: 주소로 보내고, 400 이면(접수 안 됨·돈 0)
+            uploadMedia(multipart `file` → `url`)로 올려 주소로 한 번 더 — 나노바나나 Pro 문서는 `images` 를 URL 로만 적었다.
+            금고를 못 연(unreadable) 동안 연결 방식 전환은 거절(키가 덮였다). 레퍼런스 장수는 큐 전에 대조
 ```
 - 아틀라스 시험(run_all 안): t_atlas_catalog · t_atlas_translate · t_atlas_client · t_atlas_app · t_atlas_generate · t_atlas_ui(node 로 app.js) —
   가짜 아틀라스는 tests/personal/fixtures/atlas(12/09 실제 목록·스키마). 실제 키 시험(돈 듦)은 사용자 승인 뒤에만(계획 Task 8)

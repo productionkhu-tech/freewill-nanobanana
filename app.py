@@ -3246,11 +3246,13 @@ class AppState:
             except Exception as e:
                 return fail("레퍼런스를 준비하지 못했어요 (%s) - 아무것도 보내지 않았어요" % type(e).__name__)
             body[img_cfg.get("ref_field") or "images"] = urls
+        rf = img_cfg.get("ref_field") or "images"
         try:
             _atlas_mod.check(_atlas_catalog(block=True), atlas_model, body)
         except _atlas_mod.Refused as e:
             return fail("%s - 아무것도 보내지 않았어요" % e)
         tries_left = ATLAS_MAX_TRIES
+        uploaded = False
         while tries_left > 0:
             tries_left -= 1
             if self.cancel_flag:
@@ -3263,6 +3265,19 @@ class AppState:
                     self.log(f"[{idx+1}] Atlas busy ({e}) - sending again")
                     if not self.sleep_with_cancel(ATLAS_RETRY_DELAY_S + random.uniform(0, 1) * ATLAS_RETRY_DELAY_S):
                         return {"status": "cancelled", "index": idx, "seed": seed}
+                    continue
+                if e.kind == "refused" and e.status == 400 and refs and not uploaded:
+                    # 400 = not taken (no job, no charge). Some models take references as addresses only (Nano
+                    # Banana Pro's docs say URLs): put them in Atlas's file store and send once more with those.
+                    self.log(f"[{idx+1}] Atlas did not take the references inline ({e}) - uploading them, sending once more")
+                    try:
+                        body[rf] = [_atlas_mod.upload(key, u) for u in body.get(rf) or []]
+                    except _atlas_mod.AtlasError as ue:
+                        if ue.kind in ("auth", "balance"):
+                            return self._atlas_failure(ue, fail)
+                        return fail("레퍼런스를 아틀라스에 올리지 못했어요 (%s) - 그림값은 나가지 않았어요" % ue)
+                    uploaded = True
+                    tries_left += 1                  # not a second try of the same request
                     continue
                 return self._atlas_failure(e, fail)
             self.log(f"[{idx+1}] Atlas job {pid}")

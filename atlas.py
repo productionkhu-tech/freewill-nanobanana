@@ -262,3 +262,157 @@ def combos(cat, model, edit):
         "background": "transparent" in enum("background"),
         "ref_field": rf, "max_refs": int((f.get(rf) or {}).get("max_items") or 0) if rf else 0,
     }
+
+
+# ------------------------------------------------------------------ our panel values -> one Atlas request
+class Refused(Exception):
+    """Atlas does not take this value. Nothing is sent - and nothing is quietly swapped for another value."""
+
+    def __init__(self, field, value, allowed=None):
+        self.field, self.value, self.allowed = field, value, allowed
+        shown = ""
+        if isinstance(allowed, (list, tuple)):
+            shown = ", ".join(str(a) for a in list(allowed)[:12]) + (" ..." if len(allowed) > 12 else "")
+        elif allowed is not None:
+            shown = str(allowed)
+        super().__init__("아틀라스가 이 값을 받지 않아요: %s %s%s" % (field, value, (" (받는 값: %s)" % shown) if shown else ""))
+
+
+# Thinking: the window sends high on these models directly (app get_default_thinking_config) - same on Atlas.
+_THINK_HIGH = ("gemini-3.1-flash-image", "gemini-nano-banana-2.1", "gemini-nano-banana-3")
+
+
+def prompt_for(family, prompt):
+    """Atlas gets the references as a list next to the text. Seedream and Nano Banana read 'image 2' (the app's
+    direct Seedream path writes [Image N] the same way); GPT keeps the text as the direct GPT path does."""
+    import re as _re
+    if family in ("seedream", "gemini"):
+        return _re.sub(r"\[\s*Image\s*(\d+)\s*\]", lambda m: "image %s" % m.group(1), prompt or "", flags=_re.IGNORECASE)
+    return prompt or ""
+
+
+def _nearest_ratio(choices, w, h):
+    import math
+    want = math.log(w / float(h))
+    best = None
+    for r in choices:
+        a, b = (int(x) for x in r.split(":"))
+        d = abs(math.log(a / float(b)) - want)
+        if best is None or d < best[0]:
+            best = (d, r)
+    return best[1] if best else None
+
+
+def translate(cat, model, *, aspect, resolution, quality="", complexity="", bg_transparent=False,
+              output_format="png", has_refs=False, ref_size=None):
+    """The body (without prompt and references) for one picture, the Atlas id it goes to, and what was chosen.
+    Raises Refused for anything the model does not take on Atlas."""
+    st = model_state(cat, model)
+    if not st["open"]:
+        raise Refused("model", model, st["why"])
+    m = MODELS[model]
+    fam = m["family"]
+    c = combos(cat, model, edit=has_refs)
+    atlas_model = m["edit"] if has_refs else m["t2i"]
+    fields = cat["models"][atlas_model]["fields"]
+
+    def enum(name):
+        return list((fields.get(name) or {}).get("enum") or [])
+
+    body, size = {}, None
+    if aspect == "custom":
+        raise Refused("size", "custom", sorted({r for t in c["tiers"].values() for r in t}))
+    tier = c["tiers"].get(resolution)
+    if tier is None:
+        raise Refused("resolution" if fam == "gemini" else "size", resolution, list(c["tiers"]))
+    if fam == "gemini":
+        if aspect == "auto":
+            if not c["auto"]:
+                raise Refused("aspect_ratio", "auto", list(tier))
+            body["aspect_ratio"] = "auto"
+        elif aspect in tier:
+            body["aspect_ratio"] = aspect
+        else:
+            raise Refused("aspect_ratio", aspect, list(tier))
+        if "resolution" in fields:
+            body["resolution"] = c["res_wire"][resolution]
+        if model in _THINK_HIGH and "high" in enum("thinking_level"):
+            body["thinking_level"] = "high"
+        if "png" in enum("output_format"):
+            body["output_format"] = "png"
+        size = resolution
+    else:
+        if aspect == "auto" and fam == "gpt":
+            if not c["auto"]:
+                raise Refused("size", "auto", list(tier))
+            size = "auto"
+        else:
+            ratio = aspect
+            if aspect == "auto":            # seedream: the first reference's shape, else square
+                ratio = _nearest_ratio(list(tier), *ref_size) if ref_size else "1:1"
+            if ratio not in tier:
+                raise Refused("size", "%s %s" % (resolution, ratio), ["%s %s" % (resolution, r) for r in tier])
+            size = tier[ratio]
+        body["size"] = size
+        if "png" in enum("output_format") and output_format == "png":
+            body["output_format"] = "png"
+    if fam == "gpt":
+        if output_format != "png":
+            if output_format not in enum("output_format") or output_format == "gif":
+                raise Refused("output_format", output_format, c["formats"])
+            body["output_format"] = output_format
+        if quality:
+            if quality not in enum("quality"):
+                raise Refused("quality", quality, enum("quality"))
+            body["quality"] = quality
+        if "complexity" in fields and complexity:
+            if complexity not in enum("complexity"):
+                raise Refused("complexity", complexity, enum("complexity"))
+            body["complexity"] = complexity
+        if "low" in enum("moderation"):
+            body["moderation"] = "low"           # the direct path sends low too (OPENAI_MODERATION)
+        if "n" in fields:
+            body["n"] = 1
+    elif output_format not in ("png", "", None):
+        raise Refused("output_format", output_format, ["png"])
+    bg = enum("background")
+    if bg_transparent:
+        if "transparent" not in bg:
+            raise Refused("background", "transparent", bg)
+        body["background"] = "transparent"
+    elif fam == "seedream" and "auto" in bg:
+        body["background"] = "auto"              # like the direct Seedream 5.5 path: auto said out loud
+    probe = dict(body, model=atlas_model, prompt="x")
+    if has_refs:
+        probe[c["ref_field"]] = ["x"]
+    check(cat, atlas_model, probe)
+    return {"route": "atlas", "atlas_model": atlas_model, "family": fam, "body": body, "size": size,
+            "background": body.get("background"), "ref_field": c["ref_field"], "max_refs": c["max_refs"]}
+
+
+def check(cat, atlas_model, body):
+    """Every field of `body` must be in the model's schema, every value inside its list, every list within its
+    count, and every required field present. Raises Refused otherwise; None when the body can be sent."""
+    spec = ((cat or {}).get("models") or {}).get(atlas_model)
+    if not spec or spec.get("broken"):
+        raise Refused("model", atlas_model, LOCK_SHAPE)
+    fields = spec["fields"]
+    for name, value in body.items():
+        if name == "model":
+            if value != atlas_model:
+                raise Refused("model", value, [atlas_model])
+            continue                             # every request names its model; some schemas leave it out
+        f = fields.get(name)
+        if f is None:
+            raise Refused(name, value, sorted(fields))
+        if f.get("enum") and not isinstance(value, list) and value not in f["enum"]:
+            raise Refused(name, value, f["enum"])
+        if isinstance(value, list):
+            if f.get("max_items") and len(value) > int(f["max_items"]):
+                raise Refused(name, "%d" % len(value), "<= %s" % f["max_items"])
+            if f.get("enum") and any(v not in f["enum"] for v in value):
+                raise Refused(name, value, f["enum"])
+    for name in spec.get("required") or []:
+        if name not in body:
+            raise Refused(name, "(none)", "required")
+    return None

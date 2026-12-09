@@ -19,7 +19,10 @@ import urllib.request
 
 import nb_gateway
 
-PROVIDERS = ("studio", "openai", "ark")
+PROVIDERS = ("studio", "openai", "ark", "atlas")
+# How the pictures go out (2026-12-09): each company's own key (direct) or one Atlas Cloud key for all.
+# Kept in the same vault record as "route"; a record without it (every build before) is direct.
+ROUTES = ("direct", "atlas")
 VAULT_NAME = "personal_keys"
 _DEFAULT_BASE = {
     "GEMINI": "https://generativelanguage.googleapis.com",
@@ -59,6 +62,11 @@ def save(data_dir, rec):
 
 def empty():
     return {"v": 1, "keys": {}}
+
+
+def route_of(rec):
+    r = (rec or {}).get("route")
+    return r if r in ROUTES else "direct"
 
 
 # ------------------------------------------------------------------ tidying
@@ -143,6 +151,12 @@ def verify(provider, key, ark_models=None, ark_base=None):
                     any_net = True
                     out["reason"] = _reason(obj, key) or ("HTTP %d" % st)
             out["result"] = "net" if (any_net and not any_ok) else "ok"
+        elif provider == "atlas":
+            # Free: Atlas's balance call (its own docs name it for checking a key). 401 = a wrong key.
+            import atlas
+            res, why = atlas.check_key(key)
+            out["result"] = {"ok": "ok", "invalid": "invalid"}.get(res, "net")
+            out["reason"] = (why or "").replace(key, "***")[:200]
         else:
             return {"result": "invalid", "reason": "unknown provider", "models_off": []}
     except Exception as e:

@@ -4292,6 +4292,7 @@ def api_status():
         "any_generating": any_project_generating(),
         "openai_detail": state.openai_detail,
         # 키 서버 상태: 승인 대기면 화면 위에 번호를 띄운다.
+        **({"route": _personal_route(), "atlas": dots["atlas"]} if dots else {}),
         "gw": ({"state": "personal", "phase": _personal["phase"]} if _ed.PERSONAL else
                {"state": shared.gw_state, "code": shared.gw_code, "msg": shared.gw_msg,
                 "source": _keys_rt["source"]}),
@@ -5663,6 +5664,16 @@ def _client_gate(model):
             off = ((_personal["rec"].get("keys") or {}).get("ark") or {}).get("models_off") or []
         if phase == "loading":
             return jsonify({"ok": False, "error": "키를 불러오는 중이에요 — 잠시 뒤 다시 눌러 주세요"})
+        if _personal_route() == "atlas":
+            # One Atlas key for every model; which models are open comes from Atlas's list.
+            with _personal_lock:
+                ak = (_personal["rec"].get("keys") or {}).get("atlas") or {}
+            if not ak.get("key"):
+                return jsonify({"ok": False, "error": _atlas_mod.LOCK_NO_KEY})
+            stt = _atlas_mod.model_state(_atlas_catalog(), model)
+            if not stt["open"]:
+                return jsonify({"ok": False, "error": stt["why"]})
+            return None
         if model in SEEDREAM_MODEL_IDS and model in off:
             return jsonify({"ok": False, "error": "BytePlus 콘솔에서 이 모델을 활성화해 주세요 (%s)" % model})
     if model in OPENAI_MODEL_IDS:
@@ -8614,6 +8625,7 @@ def _after_failed_fetch(kind):
 # The personal edition never asks the key server for keys: people put in their own (personal_keys.py,
 # DPAPI vault). Nothing here runs in the company app. Spec docs/superpowers/specs/2026-11-23-...
 import personal_keys as _pk
+import atlas as _atlas_mod
 
 PERSONAL_RETRY_S = 0.5          # vault not openable yet (right after logon): try again this often, 60 times
 _personal_lock = threading.Lock()
@@ -8629,9 +8641,10 @@ def _personal_dots():
     'connected' when the company turned the key down."""
     with _personal_lock:
         pub = _pk.public_status(_personal["rec"])
-    built = {"studio": shared.studio_status, "openai": shared.openai_status, "ark": shared.seedream_status}
+    built = {"studio": shared.studio_status, "openai": shared.openai_status, "ark": shared.seedream_status,
+             "atlas": ""}
     out = {}
-    for prov, name in (("studio", "studio"), ("openai", "openai"), ("ark", "seedream")):
+    for prov, name in (("studio", "studio"), ("openai", "openai"), ("ark", "seedream"), ("atlas", "atlas")):
         k = pub.get(prov) or {}
         if not k.get("set"):
             out[name] = "disconnected"
@@ -8642,6 +8655,93 @@ def _personal_dots():
         else:
             out[name] = "connected"
     return out
+
+
+def _personal_route():
+    """"direct" (each company's key) or "atlas" (one Atlas Cloud key) - personal edition only."""
+    if not _ed.PERSONAL:
+        return "direct"
+    with _personal_lock:
+        return _pk.route_of(_personal["rec"])
+
+
+# ---- Atlas Cloud's public model list (no key). Which of our models are open and what they take comes from it,
+# so models opening and closing on Atlas need no update. A copy on disk covers a start without the internet.
+ATLAS_STALE_S = 600             # older than this -> fetched again right before sending
+ATLAS_REFRESH_S = 1800          # while the app runs in Atlas mode
+_atlas_lock = threading.Lock()
+_atlas_fetch_lock = threading.Lock()
+_atlas = {"cat": None, "at": 0.0}
+
+
+def _atlas_refresh(force=False):
+    """Fetch the list again (unless fresh and not forced). On failure keep what is held, else the disk copy."""
+    with _atlas_lock:
+        fresh = _atlas["cat"] is not None and time.time() - _atlas["at"] < ATLAS_STALE_S
+    if fresh and not force:
+        return
+    with _atlas_fetch_lock:
+        try:
+            cat = _atlas_mod.fetch_catalog()
+        except Exception as e:
+            state.log("Atlas list not fetched: %s" % type(e).__name__)
+            with _atlas_lock:
+                if _atlas["cat"] is None:
+                    _atlas["cat"] = _atlas_mod.load_cached(_user_data_dir())
+                    _atlas["at"] = time.time() if _atlas["cat"] else 0.0
+            return
+        with _atlas_lock:
+            _atlas["cat"], _atlas["at"] = cat, time.time()
+        try:
+            _atlas_mod.save_cached(_user_data_dir(), cat)
+        except Exception:
+            pass
+
+
+def _atlas_catalog():
+    """The list to send by: fetched again first when it is older than ATLAS_STALE_S."""
+    _atlas_refresh(force=False)
+    with _atlas_lock:
+        return _atlas["cat"]
+
+
+def _atlas_view():
+    """What the window reads: per model open/why and, when open, what text-to-image / edit take."""
+    with _atlas_lock:
+        cat = _atlas["cat"]
+        at = _atlas["at"]
+    models = {}
+    for m in _atlas_mod.MODELS:
+        stt = _atlas_mod.model_state(cat, m)
+        models[m] = {"open": stt["open"], "why": stt["why"],
+                     "t2i": _atlas_mod.combos(cat, m, edit=False) if stt["open"] else None,
+                     "edit": _atlas_mod.combos(cat, m, edit=True) if stt["open"] else None}
+    return {"route": _personal_route(), "fetched_at": at, "models": models}
+
+
+def _atlas_timer():
+    while True:
+        time.sleep(ATLAS_REFRESH_S)
+        try:
+            if _personal_route() == "atlas":
+                _atlas_refresh(force=True)
+        except Exception:
+            pass
+
+
+_atlas_timer_started = [False]
+
+
+def _atlas_start():
+    """Startup (personal edition): the disk copy at once, a fresh list in the background when in Atlas mode."""
+    with _atlas_lock:
+        if _atlas["cat"] is None:
+            _atlas["cat"] = _atlas_mod.load_cached(_user_data_dir())
+    if _personal_route() == "atlas":
+        threading.Thread(target=_atlas_refresh, kwargs={"force": True}, daemon=True).start()
+    if not _atlas_timer_started[0]:
+        _atlas_timer_started[0] = True
+        threading.Thread(target=_atlas_timer, daemon=True).start()
 
 
 def _personal_ark_models():
@@ -8711,6 +8811,7 @@ def _init_personal_keys(background=True):
             _personal_open_vault(False)
         return
     _personal_publish(rec if kind == "ok" else _pk.empty(), "ready")
+    _atlas_start()
     if background:
         threading.Thread(target=_personal_recheck, daemon=True).start()
     else:
@@ -8793,7 +8894,8 @@ def api_personal_keys():
         return jsonify({"ok": False, "error": "not found"}), 404
     if request.method == "GET":
         with _personal_lock:
-            return jsonify({"ok": True, "phase": _personal["phase"], "keys": _pk.public_status(_personal["rec"])})
+            return jsonify({"ok": True, "phase": _personal["phase"], "keys": _pk.public_status(_personal["rec"]),
+                            "route": _pk.route_of(_personal["rec"])})
     d = request.get_json(silent=True, force=True) or {}
     prov = d.get("provider") if isinstance(d, dict) else None
     if prov not in _pk.PROVIDERS:
@@ -8817,6 +8919,33 @@ def api_personal_keys():
     if _personal_update(lambda rec: rec["keys"].__setitem__(prov, entry), "ready") is False:
         return jsonify({"ok": False, "error": "vault_failed"})
     return jsonify({"ok": True, "state": entry["state"], "reason": v["reason"], "models_off": entry["models_off"]})
+
+
+@app.route("/api/personal/route", methods=["POST"])
+def api_personal_route():
+    """Switch how pictures go out: each company's key (direct) or one Atlas Cloud key (atlas). Saved in the vault."""
+    if not _ed.PERSONAL:
+        return jsonify({"ok": False, "error": "not found"}), 404
+    d = request.get_json(silent=True, force=True) or {}
+    route = d.get("route") if isinstance(d, dict) else None
+    if route not in _pk.ROUTES:
+        return jsonify({"ok": False, "error": "bad_route"})
+    with _personal_lock:
+        if _personal["phase"] == "loading":
+            return jsonify({"ok": False, "error": "loading"})
+    if _personal_update(lambda rec: rec.__setitem__("route", route)) is False:
+        return jsonify({"ok": False, "error": "vault_failed"})
+    if route == "atlas":
+        _atlas_refresh(force=True)
+    return jsonify({"ok": True, "route": route})
+
+
+@app.route("/api/personal/atlas")
+def api_personal_atlas():
+    """Atlas's list as the window needs it (which models are open, what each takes)."""
+    if not _ed.PERSONAL:
+        return jsonify({"ok": False, "error": "not found"}), 404
+    return jsonify(dict(_atlas_view(), ok=True))
 
 
 def _init_keys():

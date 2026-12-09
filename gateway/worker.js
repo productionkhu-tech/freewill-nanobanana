@@ -1243,6 +1243,10 @@ details.arch > summary::-webkit-details-marker{display:none}
 details.arch > summary::before{content:"▸";display:inline-block;width:14px;color:var(--tx)}
 details.arch[open] > summary::before{content:"▾"}
 details.arch > summary:hover{color:var(--tx)}
+/* PC 목록도 수십 대라 길다 — 같은 틀에 머리줄을 붙여 둔다. */
+.pcScroll{max-height:520px;overflow:auto;border:1px solid var(--line);border-radius:9px;margin-top:6px}
+.pcScroll table{margin-top:0}
+.pcScroll th{position:sticky;top:0;z-index:1;background:var(--surf);box-shadow:inset 0 -1px 0 var(--line)}
 /* 단가표는 칸이 많다 — 접어놓으면 읽을 수 없으니 가로로 밀어서 본다.
    모델이 늘면 세로로도 길어진다 — 정해진 높이 안에서 스크롤하고 머리줄은 위에 붙여 둔다. */
 #priceTable{overflow:auto;max-height:520px;border:1px solid var(--line);border-radius:9px}
@@ -1996,6 +2000,7 @@ async function denyReq(id) {
   if (!d.ok) return alert(d.need_setup ? "먼저 잠금을 해제하세요." : (d.error || "거절하지 못했습니다."));
   loadEnroll();
 }
+let pcOpen = false;
 async function loadPcs() {
   const d = await api("/admin/tokens");
   const el = document.getElementById("pcList");
@@ -2019,6 +2024,11 @@ async function loadPcs() {
   // 사무실은 공인 주소를 여러 개 쓴다(실측: 27·11·11·10대). "제일 많은 주소가 아니면 밖" 으로 보면
   // 사무실 PC 수십 대가 다 걸린다. 그래서 2대 이하만 쓰는 주소만 "다른 곳" 으로 표시한다.
   const rareIp = ip => ipCount[ip] <= 2 && ipTop.length > 1 && ipCount[ipTop[0]] >= 5;
+  // 사용 중인 PC 는 정해진 높이 안에서 스크롤(머리줄 고정), 끊긴 PC 는 접어 둔다(펼친 상태는 pcOpen 이 기억).
+  const head = '<thead><tr><th>PC</th><th>윈도우 사용자</th><th>앱 버전</th><th>마지막 실행</th><th>IP</th><th>상태</th><th>평문 키</th><th></th></tr></thead>';
+  const gone = rows.filter(t => t.revoked);
+  const pos = {};
+  el.querySelectorAll(".pcScroll").forEach(b => { pos[b.dataset.scroll] = [b.scrollTop, b.scrollLeft]; });
   el.innerHTML = '<div class="sub" style="margin-bottom:6px">사용 중 ' + live.length + '대'
     + (rows.length > live.length ? ' · 끊김 ' + (rows.length - live.length) + '대' : '')
     + ' &nbsp;|&nbsp; 평문 키: <span class="ok">정리됨 ' + nClean + '</span>'
@@ -2027,8 +2037,17 @@ async function loadPcs() {
     + (ipTop.length ? '<div class="sub" style="margin-bottom:8px">접속 IP: '
         + ipTop.slice(0, 6).map(ip => esc(ip) + ' ×' + ipCount[ip]).join(" · ")
         + (ipTop.length > 6 ? ' 외 ' + (ipTop.length - 6) + '곳' : '') + '</div>' : '')
-    + '<table><thead><tr><th>PC</th><th>윈도우 사용자</th><th>앱 버전</th><th>마지막 실행</th><th>IP</th><th>상태</th><th>평문 키</th><th></th></tr></thead><tbody>'
-    + rows.map(t => '<tr' + (t.revoked ? ' class="muted"' : '') + '><td><b>' + esc(name(t)) + '</b></td><td>' + esc(t.user)
+    + (live.length ? '<div class="pcScroll" data-scroll="pc-live"><table>' + head + '<tbody>' + live.map(pcRow).join("") + '</tbody></table></div>'
+                   : '<div class="empty">사용 중인 PC 가 없습니다.</div>')
+    + (gone.length ? '<details class="arch" id="pcGone"' + (pcOpen ? ' open' : '') + '><summary>끊긴 PC ' + gone.length + '대 '
+        + '<span class="muted">&mdash; 키를 더 받지 못합니다. 지난 사용량은 리포트에 남아 있습니다</span></summary>'
+        + '<div class="pcScroll" data-scroll="pc-gone"><table>' + head + '<tbody>' + gone.map(pcRow).join("") + '</tbody></table></div></details>'
+      : '');
+  el.querySelectorAll(".pcScroll").forEach(b => { const p = pos[b.dataset.scroll]; if (p) { b.scrollTop = p[0]; b.scrollLeft = p[1]; } });
+  const gd = document.getElementById("pcGone");
+  if (gd) gd.addEventListener("toggle", () => { pcOpen = gd.open; });
+  function pcRow(t) {
+    return '<tr' + (t.revoked ? ' class="muted"' : '') + '><td><b>' + esc(name(t)) + '</b></td><td>' + esc(t.user)
       + '</td><td class="muted">' + esc(t.app_version || "") + '</td><td class="muted">'
       + esc(kst(t.last_key_fetch || t.issued_at)) + '</td><td class="muted" style="font-size:12px">'
       + (t.last_ip ? esc(t.last_ip) + (rareIp(t.last_ip) && !t.revoked
@@ -2039,7 +2058,8 @@ async function loadPcs() {
       + '</td><td>' + plainCell(t)
       + '</td><td class="num">'
       + (t.revoked ? '' : '<button class="ghost" data-revoke="' + esc(t.token_id) + '" data-name="' + esc(name(t)) + '">끊기</button>')
-      + '</td></tr>').join("") + '</tbody></table>';
+      + '</td></tr>';
+  }
   el.querySelectorAll("button[data-revoke]").forEach(b => { b.onclick = () => revokePc(b.dataset.revoke, b.dataset.name); });
   renderLock();
 }

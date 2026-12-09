@@ -3,6 +3,9 @@
 멀티 프로바이더 AI 이미지 생성 데스크톱 앱.
 Flask 로컬 서버 + pywebview(WebView2) 네이티브 창, Windows는 단일 EXE로 배포됩니다.
 
+> **개인판(`NanoBanana-Personal.exe`)** — 같은 소스로 만드는 회사와 무관한 두 번째 EXE. 자기 키(회사별 직통 또는 **아틀라스 클라우드 키 하나**)로 씁니다.
+> 기능·규칙 한눈에: **[개인판_안내.md](개인판_안내.md)**
+
 | 프로바이더 | 모델 |
 |---|---|
 | Google Gemini | gemini-3-pro-image / 3.1-flash / 3.1-flash-lite / 2.5-flash (Vertex + AI Studio 이중 연동, 자동 폴백) |
@@ -30,6 +33,7 @@ Flask 로컬 서버 + pywebview(WebView2) 네이티브 창, Windows는 단일 EX
 
 ## 개발자
 - 개발 규칙·구조·배포 절차: **[CLAUDE.md](CLAUDE.md)**
+- 개인판 기능·규칙: **[개인판_안내.md](개인판_안내.md)**
 - 배포 실행 절차: `.claude/skills/나노바나나api배포/SKILL.md`
 - 현행 인수인계: `인수인계_2026-07-30_전체.md`
 

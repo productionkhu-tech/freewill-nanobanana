@@ -1243,9 +1243,11 @@ details.arch > summary::-webkit-details-marker{display:none}
 details.arch > summary::before{content:"▸";display:inline-block;width:14px;color:var(--tx)}
 details.arch[open] > summary::before{content:"▾"}
 details.arch > summary:hover{color:var(--tx)}
-/* 단가표는 칸이 많다 — 접어놓으면 읽을 수 없으니 가로로 밀어서 본다. */
-#priceTable{overflow-x:auto}
-#priceTable table{min-width:940px}
+/* 단가표는 칸이 많다 — 접어놓으면 읽을 수 없으니 가로로 밀어서 본다.
+   모델이 늘면 세로로도 길어진다 — 정해진 높이 안에서 스크롤하고 머리줄은 위에 붙여 둔다. */
+#priceTable{overflow:auto;max-height:520px;border:1px solid var(--line);border-radius:9px}
+#priceTable table{min-width:940px;margin-top:0}
+#priceTable th{position:sticky;top:0;z-index:1;background:var(--surf);box-shadow:inset 0 -1px 0 var(--line)}
 #priceTable td,#priceTable th{white-space:nowrap}
 #priceTable input{width:62px;padding:4px 6px}
 #priceTable select{padding:4px 6px}
@@ -1905,7 +1907,11 @@ async function loadPrices() {
                   + '" data-eff="today">오늘부터 새 단가</button>' : '')
       + '</td></tr>';
   });
-  document.getElementById("priceTable").innerHTML = h + '</table>';
+  // 저장하면 표를 새로 그린다 — 고치던 자리에서 맨 위로 튀지 않게 스크롤을 되돌린다.
+  const box = document.getElementById("priceTable");
+  const top = box.scrollTop, left = box.scrollLeft;
+  box.innerHTML = h + '</table>';
+  box.scrollTop = top; box.scrollLeft = left;
 }
 // "이 행 수정" 은 오타 정정, "오늘부터 새 단가" 는 시점을 새로 여는 것이다.
 // 단가가 바뀐 걸 기존 행에 덮어쓰면 지난달 집계까지 새 단가로 다시 계산된다.

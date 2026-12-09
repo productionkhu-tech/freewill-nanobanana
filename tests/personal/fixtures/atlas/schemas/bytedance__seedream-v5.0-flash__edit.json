@@ -1,0 +1,271 @@
+{
+  "components": {
+    "schemas": {
+      "Input": {
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "output_format": {
+                  "const": "png"
+                }
+              },
+              "required": [
+                "output_format"
+              ]
+            },
+            "else": {
+              "properties": {
+                "background": {
+                  "x-hidden": true,
+                  "x-hidden-hint": "Transparent background requires PNG output — set output_format to png to enable it."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "images": {
+                  "minItems": 2
+                }
+              },
+              "required": [
+                "images"
+              ]
+            },
+            "then": {
+              "properties": {
+                "background": {
+                  "x-hidden": true,
+                  "x-hidden-hint": "Transparent background requires exactly one input image."
+                }
+              }
+            }
+          }
+        ],
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "model name",
+            "default": "bytedance/seedream-v5.0-flash/edit"
+          },
+          "enable_base64_output": {
+            "default": false,
+            "description": "If enabled, the output will be encoded into a BASE64 string instead of a URL. This property is only available through the API.",
+            "disabled": true,
+            "type": "boolean"
+          },
+          "prompt": {
+            "description": "The positive prompt for the generation. Recommended length: under 600 English words.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "size": {
+            "default": "2048*2048",
+            "description": "Output image size in 'WIDTH*HEIGHT' pixels, chosen from the official 2K and 1.5K presets. Every image bills the same flat price regardless of size.",
+            "enum": [
+              "2048*2048",
+              "2368*1776",
+              "1776*2368",
+              "2816*1584",
+              "1584*2816",
+              "2496*1664",
+              "1664*2496",
+              "3136*1344",
+              "1536*1536",
+              "1792*1344",
+              "1344*1792",
+              "2048*1152",
+              "1152*2048",
+              "1872*1248",
+              "1248*1872",
+              "2352*1008"
+            ],
+            "type": "string"
+          },
+          "output_format": {
+            "default": "jpeg",
+            "description": "Output image file format. Seedream v5.0 Flash supports both JPEG and PNG output.",
+            "enum": [
+              "jpeg",
+              "png"
+            ],
+            "type": "string"
+          },
+          "background": {
+            "type": "string",
+            "enum": [
+              "opaque",
+              "transparent"
+            ],
+            "default": "opaque",
+            "description": "Controls whether the generated image carries an alpha channel. 'opaque' (default) returns a standard image with an opaque background; 'transparent' returns a PNG whose background is transparent. Transparent mode is only accepted when output_format is 'png' and exactly one input image is supplied, and that image must itself be a PNG carrying an alpha channel — a JPEG (or any format without alpha) is rejected.",
+            "x-ui-component": "select"
+          },
+          "images": {
+            "description": "The images to edit. Accepts URLs or Base64 data URLs. Up to 10 reference images; input images are free of charge. Supported formats: JPEG, PNG, WEBP, BMP, TIFF, GIF, HEIC, HEIF.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 10,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "model",
+          "prompt",
+          "images"
+        ],
+        "type": "object",
+        "x-order-properties": [
+          "model",
+          "prompt",
+          "images",
+          "size",
+          "output_format",
+          "background",
+          "enable_base64_output"
+        ]
+      },
+      "PredictionResponse": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "integer",
+            "description": "Status code of the call; 200 on success."
+          },
+          "message": {
+            "type": "string",
+            "description": "Status message of the call."
+          },
+          "data": {
+            "type": "object",
+            "description": "The prediction: id, model, status, outputs, urls and created_at. Poll GET /api/v1/model/prediction/{request_id} with data.id until status is completed or failed.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PredictionData"
+              }
+            ]
+          }
+        }
+      },
+      "PredictionData": {
+        "properties": {
+          "created_at": {
+            "description": "ISO timestamp of when the request was created (e.g., \"2023-04-01T12:34:56.789Z\").",
+            "format": "date-time",
+            "type": "string"
+          },
+          "has_nsfw_contents": {
+            "description": "Array of boolean values indicating NSFW detection for each output.",
+            "items": {
+              "type": "boolean"
+            },
+            "type": "array"
+          },
+          "id": {
+            "description": "Unique identifier for the prediction, the ID of the prediction to get.",
+            "type": "string"
+          },
+          "model": {
+            "description": "Model ID used for the prediction.",
+            "type": "string"
+          },
+          "outputs": {
+            "description": "Array of URLs to the generated content (empty when status is not completed).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "status": {
+            "description": "Status of the task: created, processing, completed, or failed.",
+            "type": "string"
+          },
+          "urls": {
+            "description": "Object containing related API endpoints.",
+            "type": "object"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "apiKeyAuth": {
+        "in": "header",
+        "name": "Authorization",
+        "type": "apiKey"
+      }
+    }
+  },
+  "info": {
+    "description": "The AtlasCloud API.",
+    "title": "AtlasCloud API - bytedance/seedream-v5.0-flash/edit",
+    "version": "1.0.0"
+  },
+  "openapi": "3.0.0",
+  "paths": {
+    "/api/v1/model/generateImage": {
+      "post": {
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Input"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The request status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PredictionResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "x-api-name": "model_run"
+    },
+    "/api/v1/model/prediction/{request_id}": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Request ID"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Result of the request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PredictionResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "x-api-name": "model_result"
+    }
+  },
+  "servers": [
+    {
+      "url": "https://api.atlascloud.ai"
+    }
+  ]
+}

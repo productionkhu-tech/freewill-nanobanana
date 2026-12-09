@@ -1,0 +1,429 @@
+{
+ "code": 200,
+ "data": [
+  {
+   "model": "google/nano-banana-pro/text-to-image",
+   "type": "Image",
+   "displayName": "Nano Banana Pro Text-to-image",
+   "schema": "https://static.atlascloud.ai/model/schema/google-nano-banana-pro-text-to-image.json",
+   "price": {
+    "discount": "100",
+    "actual": {
+     "base_price": "0.14"
+    },
+    "origin": {
+     "base_price": "0.14"
+    }
+   }
+  },
+  {
+   "model": "google/nano-banana-pro/edit",
+   "type": "Image",
+   "displayName": "Nano Banana Pro Edit",
+   "schema": "https://static.atlascloud.ai/model/schema/google-nano-banana-pro-edit.json",
+   "price": {
+    "discount": "100",
+    "actual": {
+     "base_price": "0.14"
+    },
+    "origin": {
+     "base_price": "0.14"
+    }
+   }
+  },
+  {
+   "model": "google/nano-banana-2/text-to-image",
+   "type": "Image",
+   "displayName": "Nano Banana 2 Text-to-Image",
+   "schema": "https://static.atlascloud.ai/model/schema/google-nano-banana-2-text-to-image.json",
+   "price": {
+    "discount": "100",
+    "actual": {
+     "base_price": "0.08"
+    },
+    "origin": {
+     "base_price": "0.08"
+    }
+   }
+  },
+  {
+   "model": "google/nano-banana-2/edit",
+   "type": "Image",
+   "displayName": "Nano Banana 2 Edit",
+   "schema": "https://static.atlascloud.ai/model/schema/google-nano-banana-2-edit.json",
+   "price": {
+    "discount": "100",
+    "actual": {
+     "base_price": "0.08"
+    },
+    "origin": {
+     "base_price": "0.08"
+    }
+   }
+  },
+  {
+   "model": "google/nano-banana-2.1/text-to-image",
+   "type": "Image",
+   "displayName": "Nano Banana 2.1 Text-to-Image",
+   "schema": "https://static.atlascloud.ai/model/schema/google-nano-banana-2.1-text-to-image.json",
+   "price": {
+    "discount": "80",
+    "actual": {
+     "base_price": "0.04"
+    },
+    "origin": {
+     "base_price": "0.05"
+    }
+   }
+  },
+  {
+   "model": "google/nano-banana-2.1/edit",
+   "type": "Image",
+   "displayName": "Nano Banana 2.1 Edit",
+   "schema": "https://static.atlascloud.ai/model/schema/google-nano-banana-2.1-edit.json",
+   "price": {
+    "discount": "80",
+    "actual": {
+     "base_price": "0.04"
+    },
+    "origin": {
+     "base_price": "0.05"
+    }
+   }
+  },
+  {
+   "model": "google/nano-banana-2-lite/text-to-image",
+   "type": "Image",
+   "displayName": "Nano Banana 2 Lite Text-to-image",
+   "schema": "https://static.atlascloud.ai/model/schema/google-nano-banana-2-lite-text-to-image.json",
+   "price": {
+    "discount": "100",
+    "actual": {
+     "base_price": "0.04"
+    },
+    "origin": {
+     "base_price": "0.04"
+    }
+   }
+  },
+  {
+   "model": "google/nano-banana-2-lite/edit",
+   "type": "Image",
+   "displayName": "Nano Banana 2 Lite Edit",
+   "schema": "https://static.atlascloud.ai/model/schema/google-nano-banana-2-lite-edit.json",
+   "price": {
+    "discount": "100",
+    "actual": {
+     "base_price": "0.04"
+    },
+    "origin": {
+     "base_price": "0.04"
+    }
+   }
+  },
+  {
+   "model": "google/nano-banana/text-to-image",
+   "type": "Image",
+   "displayName": "Nano Banana Text-to-image",
+   "schema": "https://static.atlascloud.ai/model/schema/google-nano-banana-text-to-image.json",
+   "price": {
+    "discount": "100",
+    "actual": {
+     "base_price": "0.038"
+    },
+    "origin": {
+     "base_price": "0.038"
+    }
+   }
+  },
+  {
+   "model": "google/nano-banana/edit",
+   "type": "Image",
+   "displayName": "Nano Banana Edit",
+   "schema": "https://static.atlascloud.ai/model/schema/google-nano-banana-edit.json",
+   "price": {
+    "discount": "100",
+    "actual": {
+     "base_price": "0.038"
+    },
+    "origin": {
+     "base_price": "0.038"
+    }
+   }
+  },
+  {
+   "model": "bytedance/seedream-v5.5/text-to-image",
+   "type": "Image",
+   "displayName": "Seedream v5.5 Text-to-Image",
+   "schema": "https://static.atlascloud.ai/model/schema/bytedance-seedream-v5.5-text-to-image.json",
+   "price": {
+    "discount": "70",
+    "actual": {
+     "base_price": "0.014",
+     "unit": "image"
+    },
+    "origin": {
+     "base_price": "0.02",
+     "unit": "image"
+    }
+   }
+  },
+  {
+   "model": "bytedance/seedream-v5.5/edit",
+   "type": "Image",
+   "displayName": "Seedream v5.5 Edit",
+   "schema": "https://static.atlascloud.ai/model/schema/bytedance-seedream-v5.5-edit.json",
+   "price": {
+    "discount": "70",
+    "actual": {
+     "base_price": "0.014",
+     "unit": "image"
+    },
+    "origin": {
+     "base_price": "0.02",
+     "unit": "image"
+    }
+   }
+  },
+  {
+   "model": "bytedance/seedream-v5.0-pro/text-to-image",
+   "type": "Image",
+   "displayName": "Seedream v5.0 Pro Text-to-Image",
+   "schema": "https://static.atlascloud.ai/model/schema/bytedance-seedream-v5.0-pro-text-to-image.json",
+   "price": {
+    "discount": "80",
+    "actual": {
+     "base_price": "0.036"
+    },
+    "origin": {
+     "base_price": "0.045"
+    }
+   }
+  },
+  {
+   "model": "bytedance/seedream-v5.0-pro/edit",
+   "type": "Image",
+   "displayName": "Seedream v5.0 Pro Edit",
+   "schema": "https://static.atlascloud.ai/model/schema/bytedance-seedream-v5.0-pro-edit.json",
+   "price": {
+    "discount": "80",
+    "actual": {
+     "base_price": "0.036"
+    },
+    "origin": {
+     "base_price": "0.045"
+    }
+   }
+  },
+  {
+   "model": "bytedance/seedream-v5.0-flash/text-to-image",
+   "type": "Image",
+   "displayName": "Seedream v5.0 Flash Text-to-Image",
+   "schema": "https://static.atlascloud.ai/model/schema/bytedance-seedream-v5.0-flash-text-to-image.json",
+   "price": {
+    "discount": "100",
+    "actual": {
+     "base_price": "0.018"
+    },
+    "origin": {
+     "base_price": "0.018"
+    }
+   }
+  },
+  {
+   "model": "bytedance/seedream-v5.0-flash/edit",
+   "type": "Image",
+   "displayName": "Seedream v5.0 Flash Edit",
+   "schema": "https://static.atlascloud.ai/model/schema/bytedance-seedream-v5.0-flash-edit.json",
+   "price": {
+    "discount": "100",
+    "actual": {
+     "base_price": "0.018"
+    },
+    "origin": {
+     "base_price": "0.018"
+    }
+   }
+  },
+  {
+   "model": "bytedance/seedream-v4.5",
+   "type": "Image",
+   "displayName": "Seedream v4.5",
+   "schema": "https://static.atlascloud.ai/model/schema/bytedance-seedream-v4.5.json",
+   "price": {
+    "discount": "90",
+    "actual": {
+     "base_price": "0.036"
+    },
+    "origin": {
+     "base_price": "0.04"
+    }
+   }
+  },
+  {
+   "model": "bytedance/seedream-v4.5/edit",
+   "type": "Image",
+   "displayName": "Seedream v4.5 Edit",
+   "schema": "https://static.atlascloud.ai/model/schema/bytedance-seedream-v4.5-edit.json",
+   "price": {
+    "discount": "90",
+    "actual": {
+     "base_price": "0.036"
+    },
+    "origin": {
+     "base_price": "0.04"
+    }
+   }
+  },
+  {
+   "model": "openai/gpt-image-2/text-to-image",
+   "type": "Image",
+   "displayName": "Openai GPT Image 2 Text-to-Image",
+   "schema": "https://static.atlascloud.ai/model/schema/openai-gpt-image-2-text-to-image.json",
+   "price": {
+    "discount": "100",
+    "actual": {
+     "base_price": "0.004"
+    },
+    "origin": {
+     "base_price": "0.004"
+    }
+   }
+  },
+  {
+   "model": "openai/gpt-image-2/edit",
+   "type": "Image",
+   "displayName": "Openai GPT Image 2 Edit",
+   "schema": "https://static.atlascloud.ai/model/schema/openai-gpt-image-2-edit.json",
+   "price": {
+    "discount": "100",
+    "actual": {
+     "base_price": "0.006"
+    },
+    "origin": {
+     "base_price": "0.006"
+    }
+   }
+  },
+  {
+   "model": "openai/gpt-image-2.5-flare/text-to-image",
+   "type": "Image",
+   "displayName": "GPT Image 2.5 Flare Text-to-Image",
+   "schema": "https://static.atlascloud.ai/model/schema/openai-gpt-image-2.5-flare-text-to-image.json",
+   "price": {
+    "discount": "80",
+    "actual": {
+     "base_price": "0.003"
+    },
+    "origin": {
+     "base_price": "0.004"
+    }
+   }
+  },
+  {
+   "model": "openai/gpt-image-2.5-flare/edit",
+   "type": "Image",
+   "displayName": "GPT Image 2.5 Flare Edit",
+   "schema": "https://static.atlascloud.ai/model/schema/openai-gpt-image-2.5-flare-edit.json",
+   "price": {
+    "discount": "80",
+    "actual": {
+     "base_price": "0.005"
+    },
+    "origin": {
+     "base_price": "0.006"
+    }
+   }
+  },
+  {
+   "model": "openai/gpt-image-2.5-sunburst/text-to-image",
+   "type": "Image",
+   "displayName": "GPT Image 2.5 Sunburst Text-to-Image",
+   "schema": "https://static.atlascloud.ai/model/schema/openai-gpt-image-2.5-sunburst-text-to-image.json",
+   "price": {
+    "discount": "80",
+    "actual": {
+     "base_price": "0.003"
+    },
+    "origin": {
+     "base_price": "0.004"
+    }
+   }
+  },
+  {
+   "model": "openai/gpt-image-2.5-sunburst/edit",
+   "type": "Image",
+   "displayName": "GPT Image 2.5 Sunburst Edit",
+   "schema": "https://static.atlascloud.ai/model/schema/openai-gpt-image-2.5-sunburst-edit.json",
+   "price": {
+    "discount": "80",
+    "actual": {
+     "base_price": "0.005"
+    },
+    "origin": {
+     "base_price": "0.006"
+    }
+   }
+  },
+  {
+   "model": "openai/gpt-image-2.6-flare/text-to-image",
+   "type": "Image",
+   "displayName": "GPT Image 2.6 Flare Text-to-Image",
+   "schema": "https://static.atlascloud.ai/model/schema/openai-gpt-image-2.6-flare-text-to-image.json",
+   "price": {
+    "discount": "80",
+    "actual": {
+     "base_price": "0.007"
+    },
+    "origin": {
+     "base_price": "0.009"
+    }
+   }
+  },
+  {
+   "model": "openai/gpt-image-2.6-flare/edit",
+   "type": "Image",
+   "displayName": "GPT Image 2.6 Flare Edit",
+   "schema": "https://static.atlascloud.ai/model/schema/openai-gpt-image-2.6-flare-edit.json",
+   "price": {
+    "discount": "80",
+    "actual": {
+     "base_price": "0.008"
+    },
+    "origin": {
+     "base_price": "0.01"
+    }
+   }
+  },
+  {
+   "model": "openai/gpt-image-2.6-sunburst/text-to-image",
+   "type": "Image",
+   "displayName": "GPT Image 2.6 Sunburst Text-to-Image",
+   "schema": "https://static.atlascloud.ai/model/schema/openai-gpt-image-2.6-sunburst-text-to-image.json",
+   "price": {
+    "discount": "80",
+    "actual": {
+     "base_price": "0.007"
+    },
+    "origin": {
+     "base_price": "0.009"
+    }
+   }
+  },
+  {
+   "model": "openai/gpt-image-2.6-sunburst/edit",
+   "type": "Image",
+   "displayName": "GPT Image 2.6 Sunburst Edit",
+   "schema": "https://static.atlascloud.ai/model/schema/openai-gpt-image-2.6-sunburst-edit.json",
+   "price": {
+    "discount": "80",
+    "actual": {
+     "base_price": "0.008"
+    },
+    "origin": {
+     "base_price": "0.01"
+    }
+   }
+  }
+ ]
+}

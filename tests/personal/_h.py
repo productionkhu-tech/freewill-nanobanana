@@ -86,7 +86,7 @@ class _Req:
 
 
 class FakeHTTP:
-    """routes: {(METHOD, "/path"): fn(req) -> (status, obj)}. Unknown routes answer 404."""
+    """routes: {(METHOD, "/path"): fn(req) -> (status, obj) | (status, bytes, content_type)}. Unknown routes answer 404."""
 
     def __init__(self, routes):
         self.routes = dict(routes)
@@ -103,10 +103,14 @@ class FakeHTTP:
                 req = _Req(self.command, self.path, dict(self.headers), body)
                 outer.calls.append(req)
                 fn = outer.routes.get((self.command, req.path))
-                status, obj = fn(req) if fn else (404, {"error": "not found"})
-                data = json.dumps(obj).encode("utf-8")
+                out = fn(req) if fn else (404, {"error": "not found"})
+                if len(out) == 3:                 # (status, raw bytes, content type) - pictures
+                    status, data, ctype = out
+                else:
+                    status, obj = out
+                    data, ctype = json.dumps(obj).encode("utf-8"), "application/json"
                 self.send_response(status)
-                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)

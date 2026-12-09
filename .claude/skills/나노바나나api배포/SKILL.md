@@ -39,7 +39,8 @@ node --check static\app.js
 # ⚠ nb_gateway.py 도 반드시 — 2026-10-08 까지 이 목록에 없었다. 그 파일이 9/17 이후 안 바뀐 동안만
 #   우연히 맞았고, 바뀐 채로 빌드했다면 옛 모듈이 들어가 앱이 키를 못 받았을 것이다.
 # ⚠ mini_window.py · templates\mini.html (미니창, v2026-11-1601~) 도 반드시. spec 도 같이(hiddenimports 에 mini_window).
-Copy-Item ".\app.py",".\launcher.py",".\updater.py",".\nb_gateway.py",".\mini_window.py",".\edition.py",".\personal_keys.py",".\VERSION",".\app.ico",".\NanoBanana.spec",".\NanoBananaPersonal.spec" "C:\NanoBanana_build\src\" -Force
+Copy-Item ".\app.py",".\launcher.py",".\updater.py",".\nb_gateway.py",".\mini_window.py",".\edition.py",".\personal_keys.py",".\atlas.py",".\VERSION",".\app.ico",".\NanoBanana.spec",".\NanoBananaPersonal.spec" "C:\NanoBanana_build\src\" -Force
+# ⚠ atlas.py (개인판 아틀라스, 2026-12-09~) — app.py 가 모듈 첫머리에서 import 하므로 회사판 빌드에도 반드시 들어가야 한다.
 Copy-Item ".\static\app.js",".\static\style.css",".\static\nb_token.js" "C:\NanoBanana_build\src\static\" -Force
 New-Item -ItemType Directory -Force "C:\NanoBanana_build\src\edition_personal" | Out-Null
 Copy-Item ".\edition_personal\EDITION",".\edition_personal\app.ico" "C:\NanoBanana_build\src\edition_personal\" -Force   # 개인판에만 번들 (§9)

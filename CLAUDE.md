@@ -41,6 +41,7 @@
 ├── nb_gateway.py           # 게이트웨이 클라이언트: 출입증·키 받기, DPAPI 금고, 승인 요청, 평문 정리, 사용량 spool
 ├── edition.py            # 회사판/개인판 판별 + 판마다 다른 이름(포트·제목·폴더·저장소…). 번들 안 EDITION 파일 하나가 정한다 (§2.5)
 ├── personal_keys.py      # 개인판 '내 키': 다듬기·무료 확인·DPAPI 금고 (회사판에선 안 쓰임)
+├── atlas.py              # 개인판 아틀라스 클라우드: 모델 연결표·공개 목록/스키마 동기·옮기기·대조·접수/대기/받기 (Flask 모름, §2.5)
 ├── edition_personal/     # 개인판에만 번들: EDITION ("personal") + app.ico (개인판 아이콘, 바나나)
 ├── NanoBananaPersonal.spec  # 개인판 PyInstaller 설정 = NanoBanana.spec + edition_personal/
 ├── gateway/worker.js       # Cloudflare Worker (키 배포·승인·사용량 집계·관리자 페이지). wrangler deploy
@@ -253,7 +254,20 @@ launcher  → 본창이 화면에 뜬 뒤(shown) 스레드에서 mini_window.sta
 업데이트    productionkhu-tech/freewill-nanobanana-personal (README · VERSION · 릴리스만, 소스 없음 — VERSION 은 api.github.com 이 403 일 때 raw 폴백이 읽는다, 릴리스마다 올릴 것). 자산 NanoBanana-Personal.exe + .sha256.
             받는 고정 링크 …/freewill-nanobanana-personal/releases/latest/download/NanoBanana-Personal.exe
 같이 켜기   포트·잠금·창·데이터 따로. 두 번째 실행은 edition.is_own_main_title 로 자기 본창만 찾는다. _MEI 청소는 규칙 31
+아틀라스    (2026-12-09, 설계 docs/superpowers/specs/2026-12-09-nanobanana-personal-atlas-design.md · 계획 …/plans/2026-12-09-nanobanana-personal-atlas.md)
+            '내 키' 맨 위 연결 방식: 회사별 직통 키 / 아틀라스 클라우드 키 하나. 금고 기록의 route("direct"|"atlas", 없으면 direct) + keys.atlas.
+            토글은 앱 전체에 한 값, 쓰지 않는 쪽 줄은 흐리게(지우지 않음). 아틀라스 모드면 오른쪽 위 점은 Atlas 하나(_personal_dots["atlas"]).
+            우리 앱의 이미지 모델만 보낸다(atlas.MODELS 연결표, 레퍼런스 있으면 /edit). 열림·닫힘·받는 값은 키 없는 공개 목록
+            GET api.atlascloud.ai/api/v1/models + 모델별 schema JSON 에서(켤 때·토글·30분마다·보내기 직전 10분 넘었으면, 사본 atlas_catalog.json).
+            잠금 문구: 아틀라스 키 필요 · 아틀라스에 아직 없음(나노바나나 3) · 아틀라스 목록을 받지 못했어요 · 아틀라스 형식이 바뀌어 업데이트가 필요해요 · 아틀라스에서 지금 쓸 수 없어요
+            보이는 값 = 보내는 값: getModelSpec(model, res) 이 아틀라스 모드에서 직통 스펙 ∩ 아틀라스 목록(비율 메뉴는 고른 해상도의 것, 레퍼런스면 편집 목록,
+            Custom·GIF 없음). 없는 값은 가장 가까운 값으로 보이고 원래 값은 탭의 route_want 에 기억 → 직통·다른 해상도에서 되돌아옴(토스트로 알림).
+            서버는 atlas.translate → check(스키마 대조)로 다시 막는다 — 다른 값으로 바꿔 보내지 않고 "아틀라스가 이 값을 받지 않아요: …" 로 거절, 큐에 안 들어간다.
+            다시 보내기: 429·503·보내기 전 끊김만, 접수 뒤 failed/timeout(환불됨)도 다시. 500·502·504·응답 전 끊김은 '값이 나갔을 수 있음'으로 끝(중복 청구 방지).
+            enable_sync_mode 안 씀. Stop 은 묻기만 멈춘다(아틀라스엔 취소가 없다). 갤러리 기록 route·atlas_model·atlas_id·atlas_size, 배지 [A]
 ```
+- 아틀라스 시험(run_all 안): t_atlas_catalog · t_atlas_translate · t_atlas_client · t_atlas_app · t_atlas_generate · t_atlas_ui(node 로 app.js) —
+  가짜 아틀라스는 tests/personal/fixtures/atlas(12/09 실제 목록·스키마). 실제 키 시험(돈 듦)은 사용자 승인 뒤에만(계획 Task 8)
 - 시험: `tests/personal/run_all.py`(소스·격리·돈 0) · `exe_personal.py`(개인판 EXE 혼자, UI Automation 으로 본창·뷰어·미니창 글자 확인) ·
   `exe_both.py`(두 EXE + 시험용 시댄스 미니창 기록, 5656 이 비어야 한다). EXE 시험은 진짜 앱이 떠 있으면 멈추고, 끌 땐 시험 폴더 경로로만
 - 포트 35657 인 이유: 이 개발 PC 는 윈도우 동적 포트 범위가 1024~15000 이라 Hyper-V/WSL 이 켤 때 100개씩 예약하는데 처음 고른 5657 이 그 안에 들었다(WinError 10013).
@@ -639,6 +653,7 @@ GitHub은 릴리스를 만드는 **즉시** `/releases/latest`에 새 태그를 
 | 증상 | 원인 | 해결 |
 |---|---|---|
 | 빌드 후 새 코드 반영 안 됨 | WebView2 캐시 | no-cache 헤더 + `?v=` 쿼리 (적용됨) |
+| 개인판 아틀라스 생성 실패 읽는 법 | 400 형식(스키마와 다름 — 보내기 전 대조가 놓친 것) · 401 키(경로 오타도 401) · 402 잔액 부족(키는 맞음 — 점 안 바뀜) · 404 모델 없음/미개방(목록 다시 받음) · HTTP 200 인데 status failed + error_code 1039 = 검수 거절 | 402 는 콘솔에서 충전. 500/504 로 끝난 장은 '값이 나갔을 수 있음' — 로그의 시각·작업 id 로 아틀라스 콘솔에서 확인 |
 | "업데이트 실패: HTTP 404" | 릴리스 공개~자산 업로드 4~5초 창 | **draft 후 공개** (§4.2). 앱은 조용히 넘어가고 예산 환불 |
 | "이미 최신"인데 아님 | raw CDN 스테일 | Releases API 1순위 (적용됨) |
 | os.replace AccessDenied | rename probe의 거짓 성공 | write-probe + 20회 retry |

@@ -1233,6 +1233,16 @@ svg.chart text{fill:var(--tx2);font-size:10px}
 .hs.bad{border-color:#5a2020}.hs.bad .dot{background:var(--err)}
 .hs .when{color:var(--tx2)}
 .split{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+/* 팀·프로젝트 목록은 시트가 쌓일수록 길어진다 — 보이는 것은 정해진 높이 안에서 스크롤, 보관은 접어 둔다. */
+.catHead{margin-top:12px}
+.catScroll{max-height:360px;overflow-y:auto;border:1px solid var(--line);border-radius:9px;padding:0 8px;margin-top:6px}
+.catScroll table{margin-top:0}
+details.arch{margin-top:12px}
+details.arch > summary{cursor:pointer;color:var(--tx2);font-size:12px;padding:6px 2px;list-style:none;user-select:none}
+details.arch > summary::-webkit-details-marker{display:none}
+details.arch > summary::before{content:"▸";display:inline-block;width:14px;color:var(--tx)}
+details.arch[open] > summary::before{content:"▾"}
+details.arch > summary:hover{color:var(--tx)}
 /* 단가표는 칸이 많다 — 접어놓으면 읽을 수 없으니 가로로 밀어서 본다. */
 #priceTable{overflow-x:auto}
 #priceTable table{min-width:940px}
@@ -1744,15 +1754,21 @@ function catTable(items, kind) {
     + (withDel ? ' <button class="ghost" ' + del + '="' + esc(x.id) + '" data-name="'
                  + esc(x.name) + '">삭제</button>' : '')
     + '</td></tr>').join("") + '</table>';
-  let h = live.length ? mk(live, off, "보관", false)
-        : '<div class="empty">아직 없습니다. 추가하면 앱에서 바로 보입니다.</div>';
+  // 앱 목록에 보이는 것은 높이를 정해 스크롤, 보관된 것은 접어 둔다(펼친 상태는 catOpen 이 기억).
+  let h = live.length
+    ? '<div class="sub catHead">' + (kind === "team" ? "사용 중 " : "진행 중 ") + live.length + '개</div>'
+      + '<div class="catScroll" data-scroll="' + kind + '-live">' + mk(live, off, "보관", false) + '</div>'
+    : '<div class="empty">아직 없습니다. 추가하면 앱에서 바로 보입니다.</div>';
   if (arch.length) {
-    h += '<div class="sub" style="margin:14px 0 4px">보관됨 ' + arch.length + '개 '
-       + '<span class="muted">&mdash; 앱 목록에는 안 보이지만 지난 비용은 리포트에 남아 있습니다</span></div>'
-       + mk(arch, on, "되살리기", true);
+    h += '<details class="arch" data-kind="' + kind + '"' + (catOpen[kind] ? ' open' : '') + '>'
+       + '<summary>보관됨 ' + arch.length + '개 '
+       + '<span class="muted">&mdash; 앱 목록에는 안 보이지만 지난 비용은 리포트에 남아 있습니다</span></summary>'
+       + '<div class="catScroll" data-scroll="' + kind + '-arch">' + mk(arch, on, "되살리기", true) + '</div>'
+       + '</details>';
   }
   return h;
 }
+const catOpen = { team: false, proj: false };
 async function loadSync() {
   const d = await api("/admin/sync");
   const el = document.getElementById("syncLast");
@@ -1827,8 +1843,14 @@ function lockSetup() {
 
 async function loadCatalog() {
   const d = await api("/admin/catalog");
+  // 보관·되살리기를 누를 때마다 목록을 새로 그린다 — 스크롤이 맨 위로 튀지 않게 자리를 기억해 둔다.
+  const pos = {};
+  document.querySelectorAll("#pane-setup .catScroll").forEach(el => { pos[el.dataset.scroll] = el.scrollTop; });
   document.getElementById("teamList").innerHTML = catTable(d.teams || [], "team");
   document.getElementById("projList").innerHTML = catTable(d.projects || [], "proj");
+  document.querySelectorAll("#pane-setup .catScroll").forEach(el => { el.scrollTop = pos[el.dataset.scroll] || 0; });
+  document.querySelectorAll("#pane-setup details.arch").forEach(el =>
+    el.addEventListener("toggle", () => { catOpen[el.dataset.kind] = el.open; }));
   renderLock();          // 버튼이 새로 그려졌으니 잠금 상태를 다시 입힌다
 }
 async function addTeam() {

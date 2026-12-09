@@ -416,3 +416,173 @@ def check(cat, atlas_model, body):
         if name not in body:
             raise Refused(name, "(none)", "required")
     return None
+
+
+# ------------------------------------------------------------------ sending: submit -> wait -> download
+class AtlasError(Exception):
+    """kind: retry (certainly not accepted - 429, 503, no connection before sending) | refused (400/403/404/413/451)
+    | auth (401) | balance (402) | maybe_billed (500/502/504, cut off or timed out after sending, an answer
+    without an id) | failed (accepted, then failed - Atlas refunds it) | moderation (error_code 1039)
+    | lost_result (finished or still running but no result here - it may have been billed) | cancelled.
+    The text is Atlas's own words; the key is never in it."""
+
+    def __init__(self, kind, message="", status=None, request_id=None, code=None):
+        self.kind, self.status, self.request_id, self.code = kind, status, request_id, code
+        super().__init__(message or kind)
+
+
+_RETRY_STATUS = (429, 503)
+_REFUSED_STATUS = (400, 403, 404, 413, 451)
+
+
+def _headers(key, with_body=False):
+    h = {"Authorization": "Bearer " + key, "User-Agent": _UA, "Accept": "application/json"}
+    if with_body:
+        h["Content-Type"] = "application/json"
+    return h
+
+
+def _words(obj):
+    if not isinstance(obj, dict):
+        return ""
+    err = obj.get("error")
+    if isinstance(err, dict):
+        return str(err.get("message") or err.get("code") or "")
+    return str(obj.get("msg") or obj.get("message") or (err if isinstance(err, str) else "") or "")
+
+
+def _kind_for(status):
+    if status in _RETRY_STATUS:
+        return "retry"
+    if status == 401:
+        return "auth"
+    if status == 402:
+        return "balance"
+    if status in _REFUSED_STATUS or (400 <= status < 500):
+        return "refused"
+    return "maybe_billed"
+
+
+def _before_sending(err):
+    """True when the connection never carried the request (nothing can have been accepted)."""
+    import socket
+    reason = getattr(err, "reason", err)
+    return isinstance(reason, (ConnectionRefusedError, socket.gaierror))
+
+
+def submit(key, body, timeout=60):
+    """POST generateImage; the prediction id. Never retries by itself - the caller decides, by kind."""
+    data = json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(api_base() + "/api/v1/model/generateImage", method="POST", data=data,
+                                 headers=_headers(key, True))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            rid = r.headers.get("X-Request-ID")
+            raw = r.read()
+    except urllib.error.HTTPError as e:
+        try:
+            obj = json.loads(e.read() or b"{}")
+        except Exception:
+            obj = {}
+        raise AtlasError(_kind_for(e.code), "HTTP %d %s" % (e.code, _words(obj)), e.code,
+                         e.headers.get("X-Request-ID") or (obj.get("request_id") if isinstance(obj, dict) else None))
+    except urllib.error.URLError as e:
+        raise AtlasError("retry" if _before_sending(e) else "maybe_billed", "no answer: %s" % (e.reason,))
+    except Exception as e:                       # read timed out / cut off after sending
+        raise AtlasError("maybe_billed", "no answer: %s" % type(e).__name__)
+    try:
+        obj = json.loads(raw or b"{}")
+    except Exception:
+        obj = {}
+    code = obj.get("code") if isinstance(obj, dict) else None
+    if isinstance(code, int) and code != 200 and not (isinstance(obj.get("data"), dict) and obj["data"].get("id")):
+        raise AtlasError(_kind_for(code), "code %d %s" % (code, _words(obj)), code, rid)
+    p = obj.get("data") if isinstance(obj, dict) and isinstance(obj.get("data"), dict) else obj
+    pid = p.get("id") if isinstance(p, dict) else None
+    if not pid:
+        raise AtlasError("maybe_billed", "answer without a job id", 200, rid)
+    return str(pid)
+
+
+def _intervals():
+    for s in (2, 2, 3, 3, 4):
+        yield s
+    while True:
+        yield 5
+
+
+def wait(key, pid, should_cancel=lambda: False, max_s=600, sleep=time.sleep, clock=time.monotonic):
+    """Ask for the job's state until it ends; the result addresses. Reading is safe to repeat."""
+    start = clock()
+    misses = 0
+    url = api_base() + "/api/v1/model/prediction/" + urllib.request.quote(str(pid), safe="")
+    for gap in _intervals():
+        if should_cancel():
+            raise AtlasError("cancelled", "stopped while waiting (Atlas has no cancel - it may still be billed)")
+        if clock() - start > max_s:
+            raise AtlasError("lost_result", "still not finished after %d s (job %s)" % (max_s, pid))
+        try:
+            req = urllib.request.Request(url, headers=_headers(key))
+            with urllib.request.urlopen(req, timeout=30) as r:
+                obj = json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            if e.code == 401:
+                raise AtlasError("auth", "HTTP 401", 401)
+            if e.code == 404:
+                misses += 1
+                if misses >= 5:
+                    raise AtlasError("lost_result", "job %s not found" % pid, 404)
+            sleep(gap)
+            continue
+        except Exception:
+            sleep(gap)
+            continue
+        p = obj.get("data") if isinstance(obj, dict) and isinstance(obj.get("data"), dict) else obj
+        status = str((p or {}).get("status") or "")
+        if status == "completed":
+            outs = [o for o in ((p or {}).get("outputs") or []) if isinstance(o, str) and o]
+            if not outs:
+                raise AtlasError("lost_result", "finished without a result (job %s)" % pid)
+            return outs
+        if status in ("failed", "timeout"):
+            code = (p or {}).get("error_code")
+            if code is None and isinstance((p or {}).get("error"), dict):
+                code = p["error"].get("code")
+            msg = (p or {}).get("error")
+            msg = msg.get("message") if isinstance(msg, dict) else msg
+            kind = "moderation" if str(code) == "1039" else "failed"
+            raise AtlasError(kind, "%s %s" % (status, msg or ""), 200, None, code)
+        sleep(gap)
+
+
+def download(url, tries=3, timeout=120, sleep=time.sleep):
+    """The finished picture. No key goes with it - the result address is a plain public link."""
+    last = None
+    for i in range(tries):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": _UA})
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.read()
+        except Exception as e:
+            last = e
+            sleep(2 * (i + 1))
+    raise AtlasError("lost_result", "could not download the result: %s" % type(last).__name__)
+
+
+def check_key(key, timeout=15):
+    """Free: the balance call. ("ok"|"invalid"|"unknown", reason)."""
+    req = urllib.request.Request(api_base() + "/public/v1/balance", headers=_headers(key))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            json.loads(r.read() or b"{}")
+            return "ok", ""
+    except urllib.error.HTTPError as e:
+        try:
+            obj = json.loads(e.read() or b"{}")
+        except Exception:
+            obj = {}
+        if e.code in (401, 403):
+            return "invalid", _words(obj) or ("HTTP %d" % e.code)
+        return "unknown", "HTTP %d" % e.code
+    except Exception as e:
+        return "unknown", type(e).__name__

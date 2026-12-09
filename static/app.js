@@ -43,6 +43,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     // 탭 라벨을 프로젝트 '이름' 으로 보여주려면 목록이 먼저 있어야 한다.
     loadBillingCatalog(false).then(() => refreshProjects());
     await loadModelPrefs();      // 드롭다운을 채우기 전에 숨김/기본화질부터
+    if (PERSONAL) await refreshAtlas();   // 아틀라스 모드면 패널이 처음부터 아틀라스가 받는 값으로
     await loadSettings();
     loadVersion();
     refreshRefs();
@@ -1053,6 +1054,8 @@ async function loadSettings() {
   const d = await api("/api/settings");
   if (!d.model) return;
   _panelWant = { ..._PANEL_WANT_EMPTY };   // 이 탭의 값으로 다시 시작한다
+  // 개인판: 이 탭이 아틀라스 때문에 붙들고 있던 원래 값(applyModelSpec 이 맞추거나 되돌린다)
+  _routeWant = (PERSONAL && d.route_want && typeof d.route_want === "object") ? { ...d.route_want } : {};
   _qualityPick = d.quality_chosen === false ? "" : (d.quality || "");
   // 스위치가 켜져 있으면 그 모델에 없는 옛 값을 붙들지 않는다 — 화면과 전송이 시작값으로 맞는다.
   const _qSpec = getModelSpec(d.model);
@@ -1176,6 +1179,7 @@ async function saveSettings(opts) {
     naming_index_prefix: document.getElementById("namingIndexPrefix").value,
     naming_padding: parseInt(document.getElementById("namingPadding").value),
     gallery_columns: galleryColumns,
+    ...(PERSONAL ? { route_want: _routeWant } : {}),
   }});
   // no_such_tab: a late save for a tab that has since been closed. The server
   // now refuses it instead of writing it into the tab on screen; there is
@@ -1617,9 +1621,185 @@ function _itemModel(item) {
   return item.model || (item.generation_settings && item.generation_settings.model) || "";
 }
 
-function getModelSpec(model) {
+// ---- Personal edition: Atlas Cloud, one key for every model (2026-12-09) ----
+// In Atlas mode the panel offers only what Atlas takes for the model: the direct spec ∩ Atlas's public list
+// (server /api/personal/atlas). What is shown is what is sent - a value Atlas does not take is never swapped
+// for another on the way out, so the menus must not offer it. A value the person chose that Atlas does not
+// take is kept in _routeWant (and in the tab) while the panel shows the nearest one; it comes back when it
+// can (direct mode, another resolution, another model).
+let _atlas = null;              // {route, fetched_at, models: {app model: {open, why, t2i, edit}}}
+let _route = "direct";          // "direct" | "atlas" - the personal edition's switch (server-side, app-wide)
+let _routeWant = {};            // {resolution?, aspect?, output_format?}: chosen, while Atlas shows another
+let _atlasEditShown = false;    // the panel was fitted to the edit list (references) - refs change -> refit
+const _ROUTE_FIELD_NAME = { resolution: "해상도", aspect: "비율", output_format: "형식" };
+
+function atlasRoute() { return PERSONAL && _route === "atlas"; }
+function atlasMode() { return atlasRoute() && !!(_atlas && _atlas.models); }
+
+// What Atlas takes for this model right now: text-to-image without references, edit with them.
+function _atlasCombos(model) {
+  if (!atlasMode()) return null;
+  const m = _atlas.models[migrateModelId(model)];
+  if (!m || !m.open) return null;
+  return ((refCount || 0) > 0 ? m.edit : m.t2i) || null;
+}
+
+function getModelSpec(model, res) {
   model = migrateModelId(model);
-  return MODEL_SPECS[model] || MODEL_SPECS["gemini-3-pro-image"];
+  const direct = MODEL_SPECS[model] || MODEL_SPECS["gemini-3-pro-image"];
+  const c = _atlasCombos(model);
+  return c ? _atlasSpec(direct, c, model, res) : direct;
+}
+
+// The direct spec cut down to what Atlas takes. The ratio menu belongs to one resolution (Atlas lists sizes,
+// and e.g. GPT has 16:9 at 2K/4K but not at 1K): `res`, else the resolution on screen, else the start one.
+function _atlasSpec(direct, c, model, res) {
+  const tiers = c.tiers || {};
+  const s = { ...direct };
+  s.resolutions = (direct.resolutions || []).filter(r => tiers[r] && Object.keys(tiers[r]).length);
+  if (!s.resolutions.includes(s.defaultResolution)) s.defaultResolution = s.resolutions[s.resolutions.length - 1];
+  if (s.startResolution && !s.resolutions.includes(s.startResolution)) delete s.startResolution;
+  const sel = document.getElementById("resolutionSelect");
+  const want = res || (sel && sel.value);
+  const tier = s.resolutions.includes(want) ? want : startResolution(s);
+  const ratios = Object.keys(tiers[tier] || {});
+  s.aspects = (direct.aspects || []).filter(a => (a === "auto" ? !!c.auto : ratios.includes(a)));
+  if (!s.aspects.includes(s.defaultAspect)) s.defaultAspect = _nearestAspect(s.aspects, direct.defaultAspect);
+  if (direct.showQuality) {
+    s.qualities = (direct.qualities || []).filter(q => (c.qualities || []).includes(q));
+    if (!s.qualities.length) s.showQuality = false;
+    else if (!s.qualities.includes(s.defaultQuality)) s.defaultQuality = s.qualities[s.qualities.length - 1];
+  }
+  if (direct.complexities) {
+    const cx = direct.complexities.filter(x => (c.complexities || []).includes(x));
+    if (cx.length) {
+      s.complexities = cx;
+      if (!cx.includes(s.defaultComplexity)) s.defaultComplexity = cx[cx.length - 1];
+    } else delete s.complexities;
+  }
+  if (direct.formats) {
+    // Never GIF here: how Atlas reads a GIF's frame size is not known yet (the server leaves it out too).
+    const f = direct.formats.filter(x => x === "png" || (c.formats || []).includes(x));
+    if (f.length > 1) s.formats = f; else delete s.formats;
+  }
+  s.showBackground = !!direct.showBackground && !!c.background;
+  const edit = _atlas.models[model] && _atlas.models[model].edit;
+  if (edit && edit.max_refs) s.refLimit = Math.min(direct.refLimit || edit.max_refs, edit.max_refs);
+  return s;
+}
+
+function _ratioNum(a) {
+  if (a === "custom") {
+    const w = parseInt(document.getElementById("customW")?.value), h = parseInt(document.getElementById("customH")?.value);
+    return w > 0 && h > 0 ? w / h : null;
+  }
+  const m = /^(\d+):(\d+)$/.exec(a || "");
+  return m ? +m[1] / +m[2] : null;
+}
+
+// The ratio in `list` closest in shape to `want` ("custom" = the pixel boxes' shape). `fallback` when `want`
+// has no shape (auto) or nothing in the list does.
+function _nearestAspect(list, want, fallback) {
+  if (list.includes(want)) return want;
+  const r = _ratioNum(want);
+  const pool = list.filter(a => a !== "custom" && _ratioNum(a));
+  if (r === null) return list.includes(fallback) ? fallback : (list.includes("1:1") ? "1:1" : (pool[0] || list[0]));
+  let best = null, gap = Infinity;
+  pool.forEach(a => {
+    const g = Math.abs(Math.log(_ratioNum(a)) - Math.log(r));
+    if (g < gap - 1e-9) { gap = g; best = a; }
+  });
+  return best || list[0];
+}
+
+let _routeSaveQueued = false;
+// One toast at a time: while the switch runs, what moved is held and said together with the switch.
+let _routeHeld = null;
+function _routeNotice(msg) {
+  if (_routeHeld) _routeHeld.push(msg);
+  else showToast(msg, "warn");
+}
+
+// The panel values Atlas can take, from the values the person chose. Called first thing by applyModelSpec in
+// the personal edition. Direct mode: the remembered values come back and nothing is remembered any more.
+// Atlas mode: each of resolution / ratio / format the model does not take on Atlas moves to the nearest one
+// and the chosen value is remembered (a toast says so once). Returns `preserved` untouched when nothing applies.
+function _routeFit(model, preserved) {
+  const direct = MODEL_SPECS[migrateModelId(model)] || MODEL_SPECS["gemini-3-pro-image"];
+  const resSel = document.getElementById("resolutionSelect");
+  const aspSel = document.getElementById("aspectSelect");
+  const fmtSel = document.getElementById("outputFormatSelect");
+  const base = () => preserved ? { ...preserved }
+    : { quality: document.getElementById("qualitySelect").value, complexity: document.getElementById("complexitySelect").value };
+  const before = JSON.stringify(_routeWant);
+  if (!_atlasCombos(model)) {
+    if (!Object.keys(_routeWant).length) return preserved;
+    const p = base();
+    Object.keys(_routeWant).forEach(k => { p[k] = _routeWant[k]; });
+    _routeWant = {};
+    _queueRouteSave();
+    return p;
+  }
+  const p = base();
+  _atlasEditShown = (refCount || 0) > 0;
+  const spec0 = getModelSpec(model, null);
+  // resolution: the chosen one when the model has it at all (direct list), else as direct mode would pick
+  const wantRes = migrateResolution(_routeWant.resolution || p.resolution || resSel.value);
+  const appRes = (direct.resolutions || []).includes(wantRes) ? wantRes : null;
+  let res = appRes ? _nearestByRank(spec0.resolutions, appRes, _RES_RANK) : null;
+  if (!res || !spec0.resolutions.includes(res)) res = preferredResolution(model, appRes || undefined);
+  if (!spec0.resolutions.includes(res)) res = startResolution(spec0);
+  // ratio: the ones this resolution has on Atlas
+  const spec = getModelSpec(model, res);
+  const wantAsp = _routeWant.aspect || p.aspect || aspSel.value;
+  const appAsp = (direct.aspects || []).includes(wantAsp) ? wantAsp : null;
+  const asp = appAsp ? _nearestAspect(spec.aspects, appAsp, spec.defaultAspect) : spec.defaultAspect;
+  // file format (GPT 2.6): PNG when Atlas does not take the chosen one
+  const wantFmt = _routeWant.output_format || p.output_format || fmtSel.value || "png";
+  const appFmt = (direct.formats || ["png"]).includes(wantFmt) ? wantFmt : "png";
+  const fmt = (spec.formats || ["png"]).includes(appFmt) ? appFmt : "png";
+  const shown = { resolution: res, aspect: asp, output_format: fmt };
+  const chosen = { resolution: appRes, aspect: appAsp, output_format: appFmt };
+  const prev = _routeWant;
+  _routeWant = {};
+  Object.keys(shown).forEach(k => { if (chosen[k] && chosen[k] !== shown[k]) _routeWant[k] = chosen[k]; });
+  const said = Object.keys(_routeWant).filter(k => prev[k] !== _routeWant[k])
+    .map(k => `${_ROUTE_FIELD_NAME[k]} ${_routeWant[k]} 대신 ${shown[k]}`);
+  if (said.length) _routeNotice(`아틀라스에선 ${said.join(", ")} — 직통으로 돌아가면 원래대로`);
+  p.resolution = res;
+  p.aspect = asp;
+  p.output_format = fmt;
+  const moved = ["resolution", "aspect", "output_format"].some(k => preserved && preserved[k] && preserved[k] !== p[k]);
+  if (moved || before !== JSON.stringify(_routeWant)) _queueRouteSave();
+  return p;
+}
+
+// The tab on the server must hold what the panel shows (a batch is sent from the server's values) and what
+// is remembered. Saved after the caller has finished filling the page: loadSettings fills the prompt boxes
+// after applyModelSpec, and a save in between would write the previous tab's prompt into this one.
+function _queueRouteSave() {
+  if (_routeSaveQueued) return;
+  _routeSaveQueued = true;
+  const pid = activePid;
+  setTimeout(() => {
+    _routeSaveQueued = false;
+    if (pid === activePid) saveSettings({ auto: true, pid });
+  }, 0);
+}
+
+// The panel again from its own values (Atlas list or references changed, switched route).
+function _reapplyPanel() {
+  const model = document.getElementById("modelSelect").value;
+  const cx = document.getElementById("complexitySelect");
+  applyModelSpec(model, {
+    aspect: document.getElementById("aspectSelect").value,
+    resolution: document.getElementById("resolutionSelect").value,
+    count: document.getElementById("countSelect").value,
+    quality: _qualityPick,
+    complexity: (cx && cx.value) || "high",
+    output_format: document.getElementById("outputFormatSelect").value,
+  });
+  if (typeof updateRefLimitHint === "function") updateRefLimitHint(model);
 }
 
 function repopulateSelect(id, values, preferred, fallback) {
@@ -1751,7 +1931,9 @@ function _syncFormatHint(fmt) {
 function _syncFormatUI() {
   const spec = getModelSpec(document.getElementById("modelSelect").value);
   const sel = document.getElementById("outputFormatSelect");
-  if (!spec.formats) sel.value = "png";
+  // Only the formats this model takes (Atlas mode leaves GIF out). Direct 2.6 lists all three, as before.
+  if (spec.formats) [...sel.options].forEach(o => { o.hidden = o.disabled = !spec.formats.includes(o.value); });
+  if (!spec.formats || !spec.formats.includes(sel.value)) sel.value = "png";
   const fmt = sel.value;
   const gif = fmt === "gif";
   const show = (id, on) => {
@@ -1771,6 +1953,7 @@ function _syncFormatUI() {
 }
 
 function onOutputFormatChange() {
+  delete _routeWant.output_format;   // picked by hand: nothing to bring back any more
   _syncFormatUI();
   saveSettings();
 }
@@ -1787,7 +1970,9 @@ function onGifValueChange() {
 }
 
 function applyModelSpec(model, preserved) {
-  const spec = getModelSpec(model);
+  // Personal edition: fit the chosen values to Atlas (Atlas mode) or bring them back (direct mode) first.
+  if (PERSONAL) preserved = _routeFit(model, preserved);
+  const spec = getModelSpec(model, preserved && preserved.resolution ? migrateResolution(preserved.resolution) : undefined);
   // H8: migrate the wrong "0.5K" token (shipped v1201/02) back to "512px".
   const prefRes = preserved ? migrateResolution(preserved.resolution) : undefined;
   repopulateSelect("aspectSelect",     spec.aspects,     preserved?.aspect, spec.defaultAspect);
@@ -2034,6 +2219,8 @@ function onModelChange() {
   const keep = !!_modelPrefs.keep_panel;
   if (keep) _rememberPanel();
   else _qualityPick = "";   // 스위치 켜짐: 모델을 바꾸면 그 모델의 시작값으로 돌아간다
+  // 해상도는 새 모델을 따른다(아래 preferredResolution) — 아틀라스 때문에 붙들고 있던 해상도도 놓는다.
+  if (PERSONAL) delete _routeWant.resolution;
   const shown = {
     resolution: document.getElementById("resolutionSelect").value,
     quality: document.getElementById("qualitySelect").value,
@@ -3149,6 +3336,9 @@ async function refreshRefs() {
   refCount = d.count || 0;
   refSlotCount = d.slot_count || (d.refs ? d.refs.length : 0);
   _lastRefs = d.refs || [];
+  // Atlas mode: with references the picture goes to the model's edit endpoint, whose list can differ
+  // (GPT 2.6 Flare edit has no 1K 1:1) - the panel follows.
+  if (atlasMode() && (refCount > 0) !== _atlasEditShown) _reapplyPanel();
   refFilledSlots = new Set();
   (d.refs || []).forEach((ref, i) => { if (!ref.empty) refFilledSlots.add(i + 1); });
   // Auto-follow slot-1 dimensions into the Custom inputs (no chip click needed).
@@ -4878,6 +5068,11 @@ async function refreshApiStatus() {
   }
   const seedreamDot = document.getElementById("seedreamDot");
   if (seedreamDot) seedreamDot.className = "dot " + (d.seedream || "disconnected");
+  if (PERSONAL && d.route) {
+    // Switched from somewhere else, or Atlas's list was fetched again (models open / close): follow it.
+    if (!_routeSwitching && (d.route !== _route || (d.atlas_at && _atlas && d.atlas_at !== _atlas.fetched_at))) _atlasResync();
+    _syncRouteDots(d);
+  }
   renderGwBanner(d.gw);
   _anyGenerating = !!d.any_generating;
   // Status is always the ACTIVE project's, so the placeholder count follows the
@@ -4960,6 +5155,9 @@ const _MYKEY_ROWS = [
   { p: "ark", name: "BytePlus", what: "Seedream", url: "https://console.byteplus.com/ark/region:ark+ap-southeast-1/apiKey",
     note: "모델마다 콘솔에서 활성화가 필요해요" },
 ];
+// Atlas Cloud (2026-12-09): one key for every model, used when the switch at the top says so.
+const _MYKEY_ATLAS_ROW = { p: "atlas", name: "Atlas Cloud", what: "모든 모델", url: "https://www.atlascloud.ai/console/api-keys",
+  note: "충전한 잔액에서 나가요" };
 const _MYKEY_PREFIX = { "gemini-": "studio", "gpt-image-": "openai", "seedream-": "ark" };
 const _MYKEY_ERR = {
   bad_key: "키 모양이 아니에요 — 복사한 키를 그대로 붙여 넣어 주세요",
@@ -4988,9 +5186,110 @@ function applyEditionUI() {
     const lab = vx.nextElementSibling;
     if (lab && lab.classList.contains("status-label")) lab.style.display = "none";
   }
+  // Atlas mode shows one dot instead of the three companies'. Made here, so the company page has none.
+  if (dots && !document.getElementById("atlasDot")) {
+    const dot = document.createElement("span");
+    dot.id = "atlasDot";
+    dot.className = "dot disconnected";
+    dot.style.display = "none";
+    const lab = document.createElement("span");
+    lab.className = "status-label";
+    lab.textContent = "Atlas";
+    lab.style.display = "none";
+    dots.append(dot, lab);
+  }
+}
+
+// Atlas mode: one dot (same colours: none grey, checked green, not checked yet yellow, rejected red).
+function _syncRouteDots(d) {
+  const atlas = atlasRoute();
+  ["studioDot", "openaiDot", "seedreamDot"].forEach(id => {
+    const dot = document.getElementById(id);
+    if (!dot) return;
+    dot.style.display = atlas ? "none" : "";
+    const lab = dot.nextElementSibling;
+    if (lab && lab.classList.contains("status-label")) lab.style.display = atlas ? "none" : "";
+  });
+  const ad = document.getElementById("atlasDot");
+  if (!ad) return;
+  ad.style.display = atlas ? "" : "none";
+  if (ad.nextElementSibling) ad.nextElementSibling.style.display = atlas ? "" : "none";
+  if (d && d.atlas) ad.className = "dot " + d.atlas;
+}
+
+async function refreshAtlas() {
+  if (!PERSONAL) return;
+  const d = await api("/api/personal/atlas");
+  if (!d || !d.ok) return;
+  _atlas = d;
+  _route = d.route || "direct";
+}
+
+// The route or Atlas's list changed under the window (toggled, list fetched again): menus and panel follow.
+// One at a time; asked again while one runs (a status poll and the switch at once), it runs once more after,
+// and every caller waits for that - the switch must not draw the window from a list read before it.
+let _atlasSyncP = null;
+let _atlasSyncAgain = false;
+function _atlasResync() {
+  if (_atlasSyncP) { _atlasSyncAgain = true; return _atlasSyncP; }
+  _atlasSyncP = (async () => {
+    try {
+      do {
+        _atlasSyncAgain = false;
+        await refreshAtlas();
+        rebuildModelSelect();
+        _reapplyPanel();
+        _syncRouteDots();
+        if (_myKeys) { _renderMyKeysBtn(_myKeys); renderPersonalBanner({ phase: _myKeys.phase }); }
+        if (!document.getElementById("myKeysModal").classList.contains("hidden")) _renderMyKeyRows();
+      } while (_atlasSyncAgain);
+    } finally {
+      _atlasSyncP = null;
+    }
+  })();
+  return _atlasSyncP;
+}
+
+let _routeSwitching = false;      // the status poll leaves the route alone while the switch runs
+async function setRoute(route) {
+  if (!PERSONAL || route === _route || _routeSwitching) return;
+  _routeSwitching = true;
+  _routeHeld = [];
+  let held, d;
+  try {
+    d = await api("/api/personal/route", { method: "POST", body: { route } });
+    if (d && d.ok) {
+      _route = d.route || route;
+      await _atlasResync();
+    }
+  } finally {
+    held = _routeHeld;
+    _routeHeld = null;
+    _routeSwitching = false;
+  }
+  if (!d || !d.ok) {
+    showToast(_MYKEY_ERR[(d && d.error) || ""] || "바꾸지 못했어요", "error");
+    _renderMyKeyRows();
+    return;
+  }
+  _renderMyKeyRows();
+  refreshApiStatus();
+  const k = _myKeys && _myKeys.keys && _myKeys.keys.atlas;
+  const head = route !== "atlas" ? "회사별 직통 키로 보내요"
+    : (k && k.set ? "아틀라스 클라우드로 보내요" : "아틀라스 키를 넣으면 생성돼요");
+  if (held.length) showToast(head + " · " + held.join(" · "), "warn");
+  else showToast(head, route === "atlas" && !(k && k.set) ? "info" : "success");
 }
 
 function _modelLock(m) {
+  if (atlasRoute()) {
+    const k = _myKeys && _myKeys.keys && _myKeys.keys.atlas;
+    if (_myKeys && _myKeys.keys && !(k && k.set)) return "아틀라스 키 필요";
+    if (!_atlas || !_atlas.models) return "";
+    const a = _atlas.models[migrateModelId(m)];
+    if (!a) return "아틀라스에 아직 없음";
+    return a.open ? "" : (a.why || "아틀라스에서 지금 쓸 수 없어요");
+  }
   if (!_myKeys || !_myKeys.keys) return "";
   const prov = Object.keys(_MYKEY_PREFIX).find(px => String(m || "").startsWith(px));
   const k = prov ? _myKeys.keys[_MYKEY_PREFIX[prov]] : null;
@@ -5005,6 +5304,7 @@ async function refreshMyKeys() {
   const d = await api("/api/personal/keys");
   if (!d || !d.ok) return;
   _myKeys = d;
+  if (d.route && d.route !== _route && !_routeSwitching) { await _atlasResync(); }   // switched elsewhere: follow
   _renderMyKeysBtn(d);
   rebuildModelSelect();
   renderPersonalBanner({ phase: d.phase });
@@ -5032,6 +5332,20 @@ function _renderMyKeysBtn(d) {
       if (dot.nextElementSibling) dot.nextElementSibling.title = tip;
     }
   });
+  const ak = keys.atlas || {};
+  const atip = _MYKEY_ATLAS_ROW.name + " — " + _myKeyStateText(ak).text;
+  const ad = document.getElementById("atlasDot");
+  if (ad) {
+    ad.title = atip;
+    if (ad.nextElementSibling) ad.nextElementSibling.title = atip;
+  }
+  if (atlasRoute()) {
+    // One key does it all here: the count is that key.
+    t.textContent = "Atlas";
+    btn.classList.toggle("needs", !ak.set);
+    btn.title = ["내 키 · 아틀라스 클라우드 키 하나로 보내는 중", atip].join(String.fromCharCode(10));
+    return;
+  }
   t.textContent = n + "/3";
   btn.classList.toggle("needs", n === 0);
   btn.title = ["내 키 · 눌러서 넣기·바꾸기"].concat(tips).join(String.fromCharCode(10));
@@ -5046,14 +5360,51 @@ function _myKeyStateText(k) {
   return { text, cls: "ok" };
 }
 
+// The switch at the top of my keys: each company's key, or one Atlas Cloud key. Made here (personal only).
+function _renderMyKeysRoute(box) {
+  let el = document.getElementById("myKeysRoute");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "myKeysRoute";
+    el.className = "mykeys-route";
+    box.parentNode.insertBefore(el, box);
+  }
+  el.textContent = "";
+  const head = document.createElement("div");
+  head.className = "mykeys-route-head";
+  head.textContent = "연결 방식";
+  el.appendChild(head);
+  [["direct", "회사별 직통 키"], ["atlas", "아틀라스 클라우드 키 하나"]].forEach(([v, label]) => {
+    const lab = document.createElement("label");
+    lab.className = "mykeys-route-opt" + (_route === v ? " on" : "");
+    const inp = document.createElement("input");
+    inp.type = "radio";
+    inp.name = "myKeysRoute";
+    inp.value = v;
+    inp.checked = _route === v;
+    inp.onchange = () => setRoute(v);
+    lab.append(inp, document.createTextNode(" " + label));
+    el.appendChild(lab);
+  });
+  const foot = document.querySelector("#myKeysModal .mykeys-foot");
+  if (foot) {
+    foot.textContent = "";
+    foot.append("키는 이 PC · 이 윈도우 계정에서만 풀리게 암호화해 둬요.", document.createElement("br"),
+      atlasRoute() ? "생성 요금은 아틀라스 클라우드에 충전한 잔액에서 나가요." : "생성 요금은 각 회사가 본인 계정에 청구해요.");
+  }
+}
+
 function _renderMyKeyRows() {
   const box = document.getElementById("myKeysRows");
   if (!box) return;
   box.textContent = "";
-  _MYKEY_ROWS.forEach(r => {
+  _renderMyKeysRoute(box);
+  const atlas = atlasRoute();
+  _MYKEY_ROWS.concat([_MYKEY_ATLAS_ROW]).forEach(r => {
     const k = (_myKeys && _myKeys.keys && _myKeys.keys[r.p]) || {};
     const row = document.createElement("div");
-    row.className = "mykey-row";
+    // The rows of the way not in use stay (switching back finds them as they were), dimmed.
+    row.className = "mykey-row" + ((r.p === "atlas") !== atlas ? " dim" : "");
     const head = document.createElement("div");
     head.className = "mykey-head";
     head.innerHTML = '<span class="mykey-name"></span><span class="mykey-what"></span>';
@@ -5152,7 +5503,9 @@ function renderPersonalBanner(gw) {
     return;
   }
   let el = document.getElementById("gwBanner");
-  const none = _myKeys && _myKeys.keys && !_MYKEY_ROWS.some(r => _myKeys.keys[r.p] && _myKeys.keys[r.p].set);
+  const none = _myKeys && _myKeys.keys && (atlasRoute()
+    ? !(_myKeys.keys.atlas && _myKeys.keys.atlas.set)
+    : !_MYKEY_ROWS.some(r => _myKeys.keys[r.p] && _myKeys.keys[r.p].set));
   let title = "";
   if (phase === "unreadable") title = "저장해 둔 키를 열지 못했어요 — 다시 넣어 주세요";
   else if (phase === "ready" && none) title = "개인판이에요 — 내 키를 넣어야 생성돼요";
@@ -5817,7 +6170,12 @@ function showToast(msg, kind = "info") {
 // ==========================================
 // 코드가 채울 때는 change 가 나지 않으므로, 여기 오는 건 사람이 직접 고른 값뿐이다.
 // 아래 저장보다 먼저 등록해야 한다 — saveSettings 는 _qualityPick 을 읽어 바로 보낸다.
-document.getElementById("resolutionSelect").addEventListener("change", e => { _panelWant.resolution = e.target.value; });
+document.getElementById("resolutionSelect").addEventListener("change", e => {
+  _panelWant.resolution = e.target.value;
+  // Atlas mode: the ratio menu belongs to the resolution - fill it again (a ratio this one lacks moves).
+  if (atlasMode()) { delete _routeWant.resolution; _reapplyPanel(); }
+});
+document.getElementById("aspectSelect").addEventListener("change", () => { delete _routeWant.aspect; });
 document.getElementById("qualitySelect").addEventListener("change", e => { _qualityPick = e.target.value; });
 document.getElementById("complexitySelect").addEventListener("change", e => { _panelWant.complexity = e.target.value; });
 ["aspectSelect", "resolutionSelect", "countSelect", "qualitySelect", "complexitySelect", "namingSwitch",

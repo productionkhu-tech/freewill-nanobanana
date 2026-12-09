@@ -2133,6 +2133,15 @@ footer {
 .mykey-note { font-size: 12px; color: var(--text-dim, #999); margin-top: 4px; }
 .mykey-note a { color: var(--accent); }
 .mykeys-foot { margin-top: 10px; }
+/* 연결 방식 (직통 / 아틀라스) — 쓰지 않는 쪽 줄은 흐리게, 그대로 넣고 바꿀 수는 있다 */
+.mykeys-route { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; padding: 10px 12px; margin-bottom: 4px;
+  background: var(--surface2); border-radius: 8px; font-size: 13px; }
+.mykeys-route-head { width: 100%; font-size: 12px; color: var(--text-dim, #999); }
+.mykeys-route-opt { display: flex; align-items: center; gap: 4px; cursor: pointer; color: var(--text-dim, #999); }
+.mykeys-route-opt.on { color: var(--text); font-weight: 600; }
+.mykeys-route-opt input { accent-color: var(--accent); margin: 0; }
+.mykey-row.dim { opacity: 0.45; }
+.mykey-row.dim:focus-within, .mykey-row.dim:hover { opacity: 0.8; }
 .gw-banner .gw-title { font-size: 13px; font-weight: 600; }
 .gw-banner .gw-code {
   margin: 6px 0 2px;

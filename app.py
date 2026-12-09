@@ -1531,6 +1531,9 @@ class AppState:
         self.complexity = "high"
         # GPT Image 2.6 전용 — 결과 파일 형식과 GIF 설정. 저장 방식은 위와 같다.
         self.output_format = "png"
+        # 개인판 아틀라스 모드: 아틀라스가 받지 않아 화면이 다른 값을 보일 때 사람이 고른 원래 값
+        # ({resolution, aspect, output_format} 중 일부). 화면이 기록하고 되돌린다 — 서버는 싣고 나를 뿐.
+        self.route_want = {}
         self.gif_size = GIF_DEFAULT_SIZE
         self.gif_frames = GIF_DEFAULT_FRAMES
         self.gif_frame_ms = GIF_DEFAULT_FRAME_MS
@@ -2627,6 +2630,7 @@ class AppState:
                 "openai_bg_transparent": self.openai_bg_transparent,
                 "complexity": self.complexity,
                 "output_format": self.output_format,
+                **({"route_want": dict(self.route_want)} if self.route_want else {}),
                 "gif_size": self.gif_size,
                 "gif_frames": self.gif_frames,
                 "gif_frame_ms": self.gif_frame_ms,
@@ -2737,6 +2741,7 @@ class AppState:
         self.custom_w = _safe_int(ui.get("custom_w"), self.custom_w, lo=16, hi=99999)
         self.custom_h = _safe_int(ui.get("custom_h"), self.custom_h, lo=16, hi=99999)
         self.openai_bg_transparent = bool(ui.get("openai_bg_transparent", False))
+        self.route_want = _clean_route_want(ui.get("route_want"))
         self.complexity = ui.get("complexity", "high")
         self.output_format = ui.get("output_format") if ui.get("output_format") in GPT26_FORMATS else "png"
         self.gif_size, self.gif_frames, self.gif_frame_ms = gif_clamp(
@@ -4408,7 +4413,8 @@ def api_status():
         "any_generating": any_project_generating(),
         "openai_detail": state.openai_detail,
         # 키 서버 상태: 승인 대기면 화면 위에 번호를 띄운다.
-        **({"route": _personal_route(), "atlas": dots["atlas"]} if dots else {}),
+        # atlas_at: when the Atlas list was fetched - the window reads the list again when it changes.
+        **({"route": _personal_route(), "atlas": dots["atlas"], "atlas_at": _atlas["at"]} if dots else {}),
         "gw": ({"state": "personal", "phase": _personal["phase"]} if _ed.PERSONAL else
                {"state": shared.gw_state, "code": shared.gw_code, "msg": shared.gw_msg,
                 "source": _keys_rt["source"]}),
@@ -4460,7 +4466,18 @@ def get_settings():
         "naming_padding": state.naming_padding,
         "gallery_columns": state.gallery_columns,
         "ref_limit": state.get_ref_limit(),
+        **({"route_want": dict(state.route_want or {})} if _ed.PERSONAL else {}),
     })
+
+
+_ROUTE_WANT_KEYS = ("resolution", "aspect", "output_format")
+
+
+def _clean_route_want(v):
+    """The page's remembered values (personal edition, Atlas mode): short strings under three known names."""
+    if not isinstance(v, dict):
+        return {}
+    return {k: str(v[k])[:24] for k in _ROUTE_WANT_KEYS if isinstance(v.get(k), str) and v.get(k)}
 
 
 def _settings_fingerprint(proj):
@@ -4538,6 +4555,8 @@ def update_settings():
         state.naming_enabled = bool(d.get("naming_enabled"))
     if "openai_bg_transparent" in d:
         state.openai_bg_transparent = bool(d.get("openai_bg_transparent"))
+    if "route_want" in d and _ed.PERSONAL:
+        state.route_want = _clean_route_want(d.get("route_want"))
     if d.get("output_format") in GPT26_FORMATS:
         state.output_format = d["output_format"]
     if "gif_size" in d or "gif_frames" in d or "gif_frame_ms" in d:
@@ -5482,6 +5501,8 @@ def load_setup():
     state.custom_w = _safe_int(saved.get("custom_w"), state.custom_w, lo=16, hi=99999)
     state.custom_h = _safe_int(saved.get("custom_h"), state.custom_h, lo=16, hi=99999)
     state.openai_bg_transparent = bool(saved.get("openai_bg_transparent", False))
+    # The card's values are the values chosen now: nothing Atlas mode was holding for this tab stays.
+    state.route_want = {}
     state.complexity = saved.get("complexity") or "high"
     # A card saved before this existed is a PNG. A PNG card leaves the GIF settings
     # as they are; only a GIF knows what they were.

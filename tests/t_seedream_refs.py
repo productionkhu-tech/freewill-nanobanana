@@ -192,4 +192,23 @@ check("10 big refs: the second picture reuses all of them", A._seedream_fit_runs
 logs = " ".join(t for _, t in A.current_project().logs) if A.current_project().logs and isinstance(A.current_project().logs[0], tuple) \
     else " ".join(map(str, A.current_project().logs))
 check("the log says a ref was fitted", "ref" in logs and "MiB" in logs and "->" in logs, logs[-300:])
+# 13. empty slots are not sent, so a mention follows its picture (2026-12-09: [empty, A, B] with "[Image 2]" said
+#     "image 2" and Seedream read B). Every edition, every Seedream model.
+fake = FakeSeedream()
+A.shared.client_seedream = fake
+red, blue = png(Image.new("RGB", (64, 64), (255, 0, 0))), png(Image.new("RGB", (64, 64), (0, 0, 255)))
+r = A.current_project()._generate_one_image_seedream({"index": 0, "total": 1, "seed": 1},
+                                                     "the cat from [Image 2] in the hat from [Image 3]", [None, red, blue],
+                                                     "seedream-5-5-261028", {"size": "2K", "output_format": "png"})
+sent = fake.sent[0] if fake.sent else {}
+imgs = sent.get("extra_body", {}).get("image") or []
+check("empty slot 1: [Image 2] -> image 1, [Image 3] -> image 2, pictures in that order",
+      r.get("status") == "success" and sent.get("prompt", "").startswith("the cat from image 1 in the hat from image 2")
+      and len(imgs) == 2 and decode(imgs[0])[2].getpixel((0, 0))[:3] == (255, 0, 0), (sent.get("prompt"), len(imgs)))
+fake.sent.clear()
+A.current_project()._generate_one_image_seedream({"index": 0, "total": 1, "seed": 1}, "[Image 1] and [Image 2]", [red, blue],
+                                                 "seedream-5-5-261028", {"size": "2K", "output_format": "png"})
+check("no empty slot: the prompt is exactly as before", (fake.sent[0] if fake.sent else {}).get("prompt", "").startswith("image 1 and image 2"),
+      (fake.sent[0] if fake.sent else {}).get("prompt"))
+check("prompt helper: no slots -> slot number as before", A._seedream_prompt("[Image 3] x") == "image 3 x")
 done()

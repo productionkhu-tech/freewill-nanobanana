@@ -619,13 +619,27 @@ def _fit_ref_data_url(png_bytes, max_b64, max_px=None, log=None, label="Seedream
     return url
 
 
-def _seedream_prompt(prompt):
+def _seedream_prompt(prompt, slots=None):
     """Seedream references inputs by natural position ('image 1', 'image 2'), not
     Gemini-style byte-injected [Image N]. Convert our mention tokens to that text
-    so the reference-mention feature stays meaningful."""
+    so the reference-mention feature stays meaningful.
+    slots: {slot number: place in the list sent}. Empty slots are not sent, so after an empty
+    slot 1, "[Image 2]" is the 1st picture Seedream gets -> "image 1" (2026-12-09: it said
+    "image 2" and Seedream read the next picture). Without it, the slot number is the place."""
     import re as _re
     return _re.sub(r"\[\s*Image\s*(\d+)\s*\]",
-                   lambda m: "image %s" % m.group(1), prompt or "", flags=_re.IGNORECASE)
+                   lambda m: "image %d" % (slots or {}).get(int(m.group(1)), int(m.group(1))),
+                   prompt or "", flags=_re.IGNORECASE)
+
+
+def _ref_slots(ref_payloads):
+    """{slot number: place among the pictures actually sent} for a slot list with empty (None) slots."""
+    slots, n = {}, 0
+    for i, b in enumerate(ref_payloads or []):
+        if b:
+            n += 1
+            slots[i + 1] = n
+    return slots
 
 
 def _modality_tokens(details, name):
@@ -3116,8 +3130,9 @@ class AppState:
         if not self.client_seedream:
             return {"status": "failed", "index": idx, "seed": seed,
                     "error": _no_client_error("Seedream"), "elapsed": 0.0}
-        # [Image N] -> "image N" so Seedream's positional referencing works.
-        prompt_s = _seedream_prompt(prompt)
+        # [Image N] -> "image n" so Seedream's positional referencing works; n is the picture's place
+        # among those sent (empty slots are left out above).
+        prompt_s = _seedream_prompt(prompt, _ref_slots(ref_payloads))
         # Method 2: convey the aspect ratio in the prompt so the model maps it to
         # the official table size for the chosen resolution level.
         _asp = img_cfg.get("seedream_aspect")

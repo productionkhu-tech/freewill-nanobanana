@@ -77,6 +77,7 @@ r = c.post("/api/personal/route", headers=H, json={"route": "atlas"}).get_json()
 check("route switched to atlas", r.get("ok") and r.get("route") == "atlas", r)
 check("switching to atlas fetched the list once", models_calls() - n0 == 1, models_calls() - n0)
 check("bad route refused", c.post("/api/personal/route", headers=H, json={"route": "x"}).get_json().get("ok") is False)
+check("a new tab in atlas mode starts on 3 Pro (Atlas has no NB3)", A.create_project(activate=False).model == "gemini-3-pro-image")
 A._init_personal_keys(background=False)
 check("the switch survives a restart", c.get("/api/personal/keys", headers=H).get_json().get("route") == "atlas")
 
@@ -105,6 +106,7 @@ check("gate: atlas mode, no atlas key -> 아틀라스 키 필요", "아틀라스
 check("no atlas key: dot grey", c.get("/api/status", headers=H).get_json().get("atlas") == "disconnected")
 
 c.post("/api/personal/route", headers=H, json={"route": "direct"})
+check("a new tab in direct mode starts on NB3", A.create_project(activate=False).model == "gemini-nano-banana-3")
 st = c.get("/api/status", headers=H).get_json()
 check("direct mode: the three company dots as before", st.get("route") == "direct"
       and st.get("studio") == "connected" and st.get("openai") == "disconnected", (st.get("studio"), st.get("openai")))

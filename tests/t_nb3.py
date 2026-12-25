@@ -213,14 +213,26 @@ check("app.js: NB3 shows the transparent box", "showBackground: true" in spec)
 check("app.js: NB3 refLimit 14 (connector reads it)", "refLimit: 14" in spec)
 check("app.js: NB3 extended ratios", '"1:8"' in spec and '"8:1"' in spec)
 sota = re.search(r"const SOTA_MODELS = \[([^\]]*)\]", js).group(1)
-check("app.js: the star stays on 3 Pro, NB3 has none (user 12/09: NB3 is not SOTA)",
-      '"gemini-3-pro-image"' in sota and '"gemini-nano-banana-3"' not in sota and sota.count('"') == 6, sota)
+check("app.js: Google's star is on NB3, not on 3 Pro (user 2026-12-25)",
+      '"gemini-nano-banana-3"' in sota and '"gemini-3-pro-image"' not in sota and sota.count('"') == 14, sota)
 order = re.search(r"const _MODEL_MENU_ORDER = \[([^\]]*)\]", js, re.S).group(1)
-check("app.js: NB3 sits right below 3 Pro in the Google group", re.findall(r'"([^"]+)"', order)[:2] == [PRO, NB3],
+check("app.js: NB3 is first in the Google group, 3 Pro right below", re.findall(r'"([^"]+)"', order)[:2] == [NB3, PRO],
       order[:120])
 check("app.js: gallery / mini name", '"gemini-nano-banana-3": "Nano Banana 3"' in js)
 check("mini window reads the same name", A._mini_model_name(NB3) == "Nano Banana 3", A._mini_model_name(NB3))
 check("app.js: 8K ranks above 4K", re.search(r'_RES_RANK = \{[^}]*"8K": 4', js) is not None)
+
+
+# ---------------------------------------------------------------- 6. the default model (user 2026-12-25)
+tab = A.create_project()
+check("a new tab starts on NB3, 16:9 4K, not transparent",
+      (tab.model, tab.aspect, tab.resolution, tab.openai_bg_transparent) == (NB3, "16:9", "4K", False), tab.model)
+tab.model, tab.resolution, tab.openai_bg_transparent = NB21, "1K", True
+r = A.app.test_client().post("/api/project/new", headers={"X-NB-Token": A.CSRF_TOKEN}).get_json()
+check("New project: NB3 4K, transparent off again",
+      r.get("ok") and (tab.model, tab.resolution, tab.openai_bg_transparent) == (NB3, "4K", False), (r, tab.model, tab.resolution))
+check("app.js says the same default", 'const DEFAULT_MODEL = "%s"' % A.DEFAULT_MODEL in js and A.DEFAULT_MODEL == NB3)
+check("a retired model in an old file still becomes 3 Pro", A._live_model_name("reve-create") == PRO)
 
 # the start rule itself, run in node: app.js evaluated with a stand-in page
 node = r"""

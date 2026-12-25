@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """The personal edition's own keys (v2026-11-23 design, spec 5.3 / 5.4).
 
-People put in their own Google AI Studio / OpenAI / BytePlus keys inside the app. Each key is tidied,
+People put in their own Google AI Studio / OpenAI / BytePlus / FLUX / Recraft / Ideogram / Meta keys inside the app. Each key is tidied,
 checked for free (nothing is generated), and kept in a DPAPI vault that only this Windows account on this
 PC can open - never in plain text. The screen only ever gets the last four characters back.
 
@@ -18,9 +18,11 @@ import urllib.error
 import urllib.request
 
 import nb_gateway
+import vendors
 
-PROVIDERS = ("studio", "openai", "ark", "atlas")
-# How the pictures go out (2026-12-09): each company's own key (direct) or one Atlas Cloud key for all.
+PROVIDERS = ("studio", "openai", "ark") + vendors.VENDORS + ("atlas",)
+# How the pictures go out (2026-12-09): each company's own key (direct) or one Atlas Cloud key for all. FLUX, Recraft,
+# Ideogram and Muse are not on Atlas in the versions we have: they go out with their own key either way.
 # Kept in the same vault record as "route"; a record without it (every build before) is direct.
 ROUTES = ("direct", "atlas")
 VAULT_NAME = "personal_keys"
@@ -157,6 +159,9 @@ def verify(provider, key, ark_models=None, ark_base=None):
             res, why = atlas.check_key(key)
             out["result"] = {"ok": "ok", "invalid": "invalid"}.get(res, "net")
             out["reason"] = (why or "").replace(key, "***")[:200]
+        elif provider in vendors.VENDORS:
+            out["result"], why, _left = vendors.check_key(provider, key, TIMEOUT_S)
+            out["reason"] = (why or "").replace(key, "***")[:200]
         else:
             return {"result": "invalid", "reason": "unknown provider", "models_off": []}
     except Exception as e:
@@ -180,7 +185,7 @@ def client_keys(rec):
     return {"studio": (keys.get("studio") or {}).get("key") or "",
             "openai": (keys.get("openai") or {}).get("key") or "",
             "ark": (keys.get("ark") or {}).get("key") or "",
-            "vertex": None}
+            "vertex": None, **{v: (keys.get(v) or {}).get("key") or "" for v in vendors.VENDORS}}
 
 
 def now_iso():

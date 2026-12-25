@@ -51,6 +51,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   } finally {
     _endTabOp();                 // catches up if the restore moved the tab meanwhile
   }
+  _blankTabToOpenModel();
   startPolling();
   setupKeyboardShortcuts();
   setupClipboardPaste();
@@ -225,6 +226,7 @@ function setupKeyboardShortcuts() {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       if (mentionMenu) { closeMentionMenu(); return; }
+      if (_colorPop) { _closeColorPop(); return; }
       if (!document.getElementById("viewerModal").classList.contains("hidden")) { closeViewer(); return; }
       const pm = document.getElementById("projectsModal");
       if (pm && !pm.classList.contains("hidden")) { closeProjectsModal(); return; }
@@ -1057,8 +1059,9 @@ async function loadSettings() {
   _panelWant = { ..._PANEL_WANT_EMPTY };   // 이 탭의 값으로 다시 시작한다
   // 개인판: 이 탭이 아틀라스 때문에 붙들고 있던 원래 값(applyModelSpec 이 맞추거나 되돌린다)
   _routeWant = (PERSONAL && d.route_want && typeof d.route_want === "object") ? { ...d.route_want } : {};
-  // 이 탭의 레퍼런스 유무로 맞춘다(아틀라스는 레퍼런스가 있으면 편집 목록) — 이전 탭의 것으로 먼저 맞추지 않게
-  if (PERSONAL && typeof d.ref_count === "number") refCount = d.ref_count;
+  // 이 탭의 레퍼런스 유무로 맞춘다(아틀라스의 편집 목록 · 원본 크기 칸) — 이전 탭의 것으로 먼저 맞추지 않게
+  if (typeof d.ref_count === "number") refCount = d.ref_count;
+  if (d.vendor_opts) _vendorOpts = { ..._VENDOR_OPTS_START, ...d.vendor_opts };
   _qualityPick = d.quality_chosen === false ? "" : (d.quality || "");
   // 스위치가 켜져 있으면 그 모델에 없는 옛 값을 붙들지 않는다 — 화면과 전송이 시작값으로 맞는다.
   // 직통 목록으로 본다: 아틀라스 목록에 없는 값(gpt-image-2 의 auto)은 지우지 않고 applyModelSpec 이 맞추며 기억한다.
@@ -1167,6 +1170,7 @@ async function saveSettings(opts) {
     resolution: document.getElementById("resolutionSelect").value,
     quality: _qualityPick,   // 화면 값이 아니라 고른 값 — 위 _qualityPick 설명
     complexity: cx && cx.value ? cx.value : "high",
+    vendor_opts: _vendorOpts,
     output_format: document.getElementById("outputFormatSelect").value,
     ...(document.getElementById("gifSizeSelect").value ? {
       gif_size: document.getElementById("gifSizeSelect").value,
@@ -1389,6 +1393,94 @@ const MODEL_SPECS = {
     refLimit: 16,
     refHint: "Auto matches the 1st reference's ratio. [Image N] tags don't work — describe refs in the prompt.",
   },
+  // FLUX · Recraft · Ideogram · Muse (2026-12-25, company edition only). The same facts as vendors.py MODELS
+  // (tests/t_vendors.py compares the two). opts: which of the extra settings below the grid it has. source: the
+  // Resolution menu also offers the first reference's own size. custom: what its Custom pixels must keep to.
+  "flux-3.1-image": {
+    vendor: "bfl", opts: ["grounding"], source: true,
+    custom: { align: 1, min_px: 250000, max_px: 16822272, min_side: 177, max_side: 11600, ratio: 8 },
+    aspects: ["auto","1:1","3:2","2:3","4:3","3:4","4:5","5:4","16:9","9:16","21:9","9:21","2:1","1:2","7:5","5:7","custom"],
+    resolutions: ["1K","2K","4K"],
+    counts: ["1","2","3","4","5","6","7","8","9","10"],
+    showQuality: true,
+    qualities: ["fast","quality"],
+    defaultAspect: "16:9", defaultResolution: "2K", startResolution: "2K", defaultQuality: "quality",
+    hint: "FLUX 3.1 Image — 4K까지, 레퍼런스 10장. fast는 빠르고 싸고, quality는 더 꼼꼼해요.",
+    refLimit: 10,
+    refHint: "10장까지. 프롬프트에서 [Image N]으로 가리킬 수 있어요.",
+  },
+  "recraftv4_1": {
+    vendor: "recraft", opts: ["colors","background_color","style_match"],
+    aspects: ["auto","1:1","3:2","2:3","4:3","3:4","4:5","5:4","16:9","9:16","2:1","1:2","14:10","10:14","6:10"],
+    resolutions: ["1K"],
+    counts: ["1","2","3","4","5","6","7","8","9","10"],
+    showQuality: false,
+    defaultAspect: "16:9", defaultResolution: "1K",
+    hint: "Recraft V4.1 — 디자인·일러스트용, 1K. 쓸 색을 정해 줄 수 있어요.",
+    refLimit: 10,
+    refHint: "10장까지. Recraft는 레퍼런스의 그림체만 따라가요 — 무엇을 그릴지는 프롬프트에 적어 주세요.",
+  },
+  "recraftv4_1_pro": {
+    vendor: "recraft", opts: ["colors","background_color","style_match"],
+    aspects: ["auto","1:1","3:2","2:3","4:3","3:4","4:5","5:4","16:9","9:16","2:1","1:2","14:10","10:14","6:10"],
+    resolutions: ["2K"],
+    counts: ["1","2","3","4","5","6","7","8","9","10"],
+    showQuality: false,
+    defaultAspect: "16:9", defaultResolution: "2K",
+    hint: "Recraft V4.1 Pro — 디자인·일러스트용, 2K. 쓸 색을 정해 줄 수 있어요.",
+    refLimit: 10,
+    refHint: "10장까지. Recraft는 레퍼런스의 그림체만 따라가요 — 무엇을 그릴지는 프롬프트에 적어 주세요.",
+  },
+  "recraftv4_1_vector": {
+    vendor: "recraft", opts: ["colors","background_color","style_match"],
+    aspects: ["auto","1:1","3:2","2:3","4:3","3:4","4:5","5:4","16:9","9:16","2:1","1:2","14:10","10:14","6:10"],
+    resolutions: ["SVG"],
+    showResolution: false,
+    counts: ["1","2","3","4","5","6","7","8","9","10"],
+    showQuality: false,
+    defaultAspect: "16:9", defaultResolution: "SVG",
+    hint: "Recraft V4.1 Vector — 크기를 키워도 깨지지 않는 SVG 파일로 나와요.",
+    refLimit: 10,
+    refHint: "10장까지. Recraft는 레퍼런스의 그림체만 따라가요 — 무엇을 그릴지는 프롬프트에 적어 주세요.",
+  },
+  "recraftv4_1_pro_vector": {
+    vendor: "recraft", opts: ["colors","background_color","style_match"],
+    aspects: ["auto","1:1","3:2","2:3","4:3","3:4","4:5","5:4","16:9","9:16","2:1","1:2","14:10","10:14","6:10"],
+    resolutions: ["SVG"],
+    showResolution: false,
+    counts: ["1","2","3","4","5","6","7","8","9","10"],
+    showQuality: false,
+    defaultAspect: "16:9", defaultResolution: "SVG",
+    hint: "Recraft V4.1 Pro Vector — 더 정교한 SVG 파일로 나와요.",
+    refLimit: 10,
+    refHint: "10장까지. Recraft는 레퍼런스의 그림체만 따라가요 — 무엇을 그릴지는 프롬프트에 적어 주세요.",
+  },
+  "ideogram-4-6": {
+    vendor: "ideogram", opts: ["magic_prompt"], source: true,
+    custom: { align: 32, min_px: 65536, max_px: 16777216, min_side: 256, max_side: 8192, ratio: 6 },
+    aspects: ["auto","1:1","3:2","2:3","4:3","3:4","4:5","5:4","16:9","9:16","21:9","9:21","2:1","1:2","custom"],
+    resolutions: ["1K","2K","4K"],
+    counts: ["1","2","3","4","5","6","7","8","9","10"],
+    showQuality: true,
+    qualities: ["low","medium","high"],
+    showBackground: true,
+    defaultAspect: "16:9", defaultResolution: "2K", startResolution: "2K", defaultQuality: "medium",
+    hint: "Ideogram 4.6 — 글자가 들어가는 포스터·로고용, 4K까지. 배경을 투명하게 받을 수 있어요.",
+    refLimit: 5,
+    refHint: "5장까지. 프롬프트에서 [Image N]으로 가리킬 수 있어요.",
+  },
+  "muse-image-2.0": {
+    vendor: "meta", opts: [],
+    custom: { align: 1, grid: 16, min_px: 262144, max_px: 4608000, min_side: 256, max_side: 4288, ratio: 4 },
+    aspects: ["auto","1:1","3:2","2:3","4:3","3:4","4:5","5:4","16:9","9:16","21:9","9:21","2:1","1:2","custom"],
+    resolutions: ["1K","2K"],
+    counts: ["1","2","3","4","5","6","7","8","9","10"],
+    showQuality: false,
+    defaultAspect: "16:9", defaultResolution: "2K", startResolution: "2K",
+    hint: "Muse Image 2 — 2K까지, 1K와 2K 값이 같아요. Auto는 레퍼런스가 없으면 크기도 모델이 정해요.",
+    refLimit: 10,
+    refHint: "10장까지. 프롬프트에서 [Image N]으로 가리킬 수 있어요.",
+  },
 };
 // (Reve 2.1 removed 2026-09-01 — Reve shut down its API service. Old projects
 // that still say reve-create are remapped server-side to the default model;
@@ -1410,13 +1502,15 @@ const MODEL_SPECS = {
 // of one generation sit together under its SOTA. A model missing from this list
 // still shows, at the end of its company's group.
 const _MODEL_MENU_ORDER = [
-  "gemini-3-pro-image", "gemini-nano-banana-3", "gemini-2.5-flash-image", "gemini-3.1-flash-image",
+  "gemini-nano-banana-3", "gemini-3-pro-image", "gemini-2.5-flash-image", "gemini-3.1-flash-image",
   "gemini-nano-banana-2.1", "gemini-3.1-flash-lite-image",
   "gpt-image-2.6-sunburst", "gpt-image-2.6-flare",
   "gpt-image-2.5-sunburst", "gpt-image-2.5-flare", "gpt-image-2",
   "seedream-5-5-261028", "seedream-5-0-pro-260628", "seedream-5-0-flash-260915", "seedream-4-5-251128",
+  "flux-3.1-image", "recraftv4_1_pro", "recraftv4_1", "recraftv4_1_pro_vector", "recraftv4_1_vector", "ideogram-4-6",
+  "muse-image-2.0",
 ];
-const MODEL_ORDER = [..._MODEL_MENU_ORDER, ...Object.keys(MODEL_SPECS).filter(m => !_MODEL_MENU_ORDER.includes(m))];
+const MODEL_ORDER = [..._MODEL_MENU_ORDER.filter(m => MODEL_SPECS[m]), ...Object.keys(MODEL_SPECS).filter(m => !_MODEL_MENU_ORDER.includes(m))];
 const MODEL_LABELS = {
   "seedream-5-5-261028": "seedream-5-5",
   "seedream-5-0-pro-260628": "seedream-5-0-pro",
@@ -1426,6 +1520,13 @@ const MODEL_LABELS = {
   "gpt-image-2.5-sunburst": "gpt-image-2.5 Sunburst (Heavy)",
   "gpt-image-2.6-flare": "gpt-image-2.6 Flare (Fast)",
   "gpt-image-2.6-sunburst": "gpt-image-2.6 Sunburst (Heavy)",
+  "flux-3.1-image": "flux-3.1",
+  "recraftv4_1": "recraft-v4.1",
+  "recraftv4_1_pro": "recraft-v4.1 Pro (2K)",
+  "recraftv4_1_vector": "recraft-v4.1 Vector (SVG)",
+  "recraftv4_1_pro_vector": "recraft-v4.1 Pro Vector (SVG)",
+  "ideogram-4-6": "ideogram-4.6",
+  "muse-image-2.0": "muse-image-2",
 };
 // Which company a model belongs to, and the one to reach for at each. A judgement
 // call kept in one place so a new release only moves one line here. The mark is the
@@ -1434,8 +1535,18 @@ const MODEL_COMPANIES = [
   { prefix: "gemini-", name: "Google" },
   { prefix: "gpt-image-", name: "OpenAI" },
   { prefix: "seedream-", name: "BytePlus Seedream" },
+  { prefix: "flux-", name: "Black Forest Labs" },
+  { prefix: "recraftv", name: "Recraft" },
+  { prefix: "ideogram-", name: "Ideogram" },
+  { prefix: "muse-", name: "Meta" },
 ];
-const SOTA_MODELS = ["gemini-3-pro-image", "gpt-image-2.6-sunburst", "seedream-5-5-261028"];
+// What a new tab, New project and Reset Setup start on (app.py _default_model says the same).
+const DEFAULT_MODEL = "gemini-nano-banana-3";
+function defaultModel() {
+  return atlasRoute() && !_atlas?.models?.[DEFAULT_MODEL]?.open ? "gemini-3-pro-image" : DEFAULT_MODEL;
+}
+const SOTA_MODELS = ["gemini-nano-banana-3", "gpt-image-2.6-sunburst", "seedream-5-5-261028",
+  "flux-3.1-image", "recraftv4_1_pro", "ideogram-4-6", "muse-image-2.0"];
 function modelCompany(m) {
   return MODEL_COMPANIES.find(c => String(m || "").startsWith(c.prefix)) || null;
 }
@@ -1486,7 +1597,7 @@ function rebuildModelSelect(keepModel) {
       const opt = document.createElement("option");
       opt.value = m;
       opt.textContent = modelLabel(m) + (hidden.has(m) ? " (숨김)" : "");
-      const lock = PERSONAL ? _modelLock(m) : "";
+      const lock = PERSONAL ? _modelLock(m) : _vendorLock(m);
       if (lock) { opt.disabled = true; opt.textContent += " — " + lock; }
       if (isSotaModel(m)) opt.className = "model-sota";
       parent.appendChild(opt);
@@ -1508,7 +1619,7 @@ function rebuildModelSelect(keepModel) {
 function preferredResolution(model, from) {
   const spec = getModelSpec(model);
   if (_modelPrefs.keep_panel) {
-    return _nearestByRank(spec.resolutions || [], from || _panelWant.resolution, _RES_RANK) || startResolution(spec);
+    return _nearestByRank(_resolutionsOf(spec), from || _panelWant.resolution, _RES_RANK) || startResolution(spec);
   }
   const pref = (_modelPrefs.default_res || {})[migrateModelId(model)];
   if (pref && (spec.resolutions || []).includes(pref)) return pref;
@@ -1549,7 +1660,7 @@ let _panelWant = { ..._PANEL_WANT_EMPTY };
 // 화면 값과 따로 둔다: 시작값으로 채운 걸 저장하면 고른 값이 되어 버리고, 모델에 없어 옮겨 보여 준
 // 값을 저장하면 고른 값이 낮아진다. 그래서 서버에도 이 값만 보낸다.
 let _qualityPick = "";
-const _QUALITY_RANK = { low: 0, medium: 1, high: 2, xhigh: 3, max: 4 };
+const _QUALITY_RANK = { low: 0, medium: 1, high: 2, xhigh: 3, max: 4, fast: 0, quality: 4 };  // fast | quality: FLUX
 
 // 그 값이 있으면 그 값, 없으면 가장 가까운 값. 같은 거리면 높은 쪽 (1K 가 없으면 2K).
 function _nearestByRank(list, want, ranks) {
@@ -1621,6 +1732,13 @@ const _MODEL_SHORT = {
   "seedream-5-0-pro-260628": "Seedream 5 Pro",
   "seedream-5-0-flash-260915": "Seedream 5 Flash",
   "seedream-4-5-251128": "Seedream 4.5",
+  "flux-3.1-image": "FLUX 3.1",
+  "recraftv4_1": "Recraft V4.1",
+  "recraftv4_1_pro": "Recraft V4.1 Pro",
+  "recraftv4_1_vector": "Recraft V4.1 Vector",
+  "recraftv4_1_pro_vector": "Recraft V4.1 Pro Vector",
+  "ideogram-4-6": "Ideogram 4.6",
+  "muse-image-2.0": "Muse Image 2",
   "reve-create": "Reve 2.1",
 };
 function _shortModel(m) {
@@ -1629,6 +1747,353 @@ function _shortModel(m) {
 }
 function _itemModel(item) {
   return item.model || (item.generation_settings && item.generation_settings.model) || "";
+}
+
+// ---- FLUX · Recraft · Ideogram: the settings only they have (2026-12-25) ----
+// One object per tab, the same keys as the server's vendors.default_opts. It keeps its values on other models
+// (they send only what they take), so going to GPT and back does not lose the chosen colours.
+const _VENDOR_OPTS_START = Object.freeze({ grounding: "off", magic_prompt: false, colors: [], background_color: "", style_match: "flexible" });
+const VENDOR_COLORS_MAX = 10;
+let _vendorOpts = { ..._VENDOR_OPTS_START };
+let _vendorState = null;        // {vendors: {bfl, recraft, ideogram, meta: dot}, others: any other key is here}
+
+// No key for that company yet: the models are listed but cannot be picked. Said only once this PC has its keys -
+// before that (waiting for approval, starting up) nothing works and the banner says why.
+function _vendorLock(m) {
+  const v = (MODEL_SPECS[m] || {}).vendor;
+  return v && _vendorState && _vendorState.others && _vendorState.vendors[v] === "disconnected" ? "키 준비 중" : "";
+}
+
+function _syncVendorDots(d) {
+  if (!d.vendors) return;
+  Object.keys(d.vendors).forEach(v => {
+    const dot = document.getElementById(v + "Dot");
+    if (dot) dot.className = "dot " + d.vendors[v];
+  });
+  if (PERSONAL) return;                                  // the locks there come from my keys (_modelLock)
+  const now = { vendors: d.vendors, others: [d.vertex, d.studio, d.openai, d.seedream].some(x => x === "connected") };
+  const locks = () => Object.keys(MODEL_SPECS).filter(_vendorLock).join();
+  const before = locks();
+  _vendorState = now;
+  if (locks() !== before) rebuildModelSelect();
+}
+
+// What the Resolution menu lists: the spec's tiers, and the first reference's own size when there is one.
+function _resolutionsOf(spec) {
+  return spec.source && (refCount || 0) > 0 ? [...spec.resolutions, "source"] : (spec.resolutions || []);
+}
+function sourceSizeActive() {
+  return document.getElementById("resolutionSelect").value === "source" && !customSizeActive();
+}
+
+// A reference came or went: "원본 크기" is there only with one, and so is Recraft's style setting.
+function _syncRefSettings() {
+  if (_panelPid !== activePid) return;                   // mid tab switch: loadSettings does it for the new tab
+  const model = document.getElementById("modelSelect").value;
+  const spec = getModelSpec(model);
+  if (!spec.vendor) return;
+  _syncVendorUI();
+  const sel = document.getElementById("resolutionSelect");
+  const list = _resolutionsOf(spec);
+  if ([...sel.options].map(o => o.value).join() === list.join()) return;
+  const was = sel.value;
+  repopulateSelect("resolutionSelect", list, was, preferredResolution(model, was));
+  toggleCustomWrap();
+  if (sel.value !== was) {
+    showToast(`레퍼런스가 없어 원본 크기 대신 ${sel.value}로 바꿨어요`, "warn");
+    saveSettings();
+  }
+}
+
+function setVendorOpt(key, value) {
+  _vendorOpts = { ..._vendorOpts, [key]: value };
+  _syncVendorUI();
+  saveSettings();
+}
+
+// Which of the settings this model has, and their values.
+function _syncVendorUI() {
+  const has = new Set(getModelSpec(document.getElementById("modelSelect").value).opts || []);
+  const show = (id, on) => { document.getElementById(id).style.display = on ? "" : "none"; };
+  show("groundingWrap", has.has("grounding"));
+  show("styleMatchWrap", has.has("style_match") && (refCount || 0) > 0);
+  show("magicPromptRow", has.has("magic_prompt"));
+  show("colorsRow", has.has("colors"));
+  document.getElementById("groundingSelect").value = _vendorOpts.grounding;
+  document.getElementById("styleMatchSelect").value = _vendorOpts.style_match;
+  document.getElementById("magicPromptChk").checked = _vendorOpts.magic_prompt;
+  document.getElementById("magicPromptHint").style.display = _vendorOpts.magic_prompt ? "" : "none";
+  const colors = _vendorOpts.colors;
+  _drawColors(document.getElementById("colorChips"), colors,
+    { max: VENDOR_COLORS_MAX, title: "그림에 쓸 색", add: "그림에 쓸 색 추가", empty: "안 고르면 알아서 정해요" }, list => setVendorOpt("colors", list));
+  _drawColors(document.getElementById("bgColorChips"), _vendorOpts.background_color ? [_vendorOpts.background_color] : [],
+    { max: 1, title: "배경색", add: "배경색 고르기", empty: "안 고르면 알아서 정해요", hex: true }, list => setVendorOpt("background_color", list[0] || ""));
+}
+
+const _svgIcon = (d, size = 14, w = 2) => `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+
+// One line of the colour field: a square per colour, "+", and a few words while it is empty.
+// field: {max, title (what the picker is called), add (the + button), empty (the words), hex (show the code too)}
+function _drawColors(box, colors, field, onChange) {
+  box._field = { ...field, colors, onChange };
+  if (box.dataset.drawn !== colors.join() + "|") {
+    box.dataset.drawn = colors.join() + "|";
+    const button = (cls, title, inside, onClick) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = cls;
+      b.title = title;
+      b.setAttribute("aria-label", title);
+      b.innerHTML = inside;
+      b.addEventListener("click", onClick);
+      return b;
+    };
+    const nodes = colors.map((c, n) => {
+      const chip = document.createElement("span");
+      chip.className = "color-chip";
+      const sw = button("color-swatch", c.toUpperCase() + " 바꾸기", "", () => _openColorPop(box, n));
+      sw.style.background = c;
+      chip.append(sw, button("color-del", c.toUpperCase() + " 빼기", _svgIcon('<path d="M6 6l12 12M18 6L6 18"/>', 8, 4), () => {
+        _closeColorPop();
+        onChange(colors.filter((_, k) => k !== n));
+      }));
+      return chip;
+    });
+    if (colors.length < field.max) {
+      nodes.push(button("color-add", field.add, _svgIcon('<path d="M12 5v14M5 12h14"/>', 12, 2.5), () => _openColorPop(box, colors.length)));
+    }
+    const words = !colors.length ? field.empty : field.hex ? colors[0].toUpperCase() : "";
+    if (words) {
+      const note = document.createElement("span");
+      note.className = "color-note";
+      note.textContent = words;
+      nodes.push(note);
+    }
+    box.replaceChildren(...nodes);
+  }
+  if (_colorPop && _colorPop.box === box) _syncColorPop();
+}
+
+// ---- The colour picker (the browser's own does not look like this app) ----
+// It writes straight into the field: the first touch adds the colour, everything after changes that same one, and
+// closing keeps it. Only a finished move is saved; while dragging just the square follows.
+const _COLOR_PRESETS = [
+  ["#ffffff", "흰색"], ["#f5ecd9", "크림"], ["#9a9aa0", "회색"], ["#1a1a1a", "검정"], ["#7a4a2b", "갈색"], ["#e5383b", "빨강"], ["#f77f00", "주황"], ["#ffd23f", "노랑"],
+  ["#9bc53d", "연두"], ["#2a9d5c", "초록"], ["#1fa6a2", "청록"], ["#5bc0eb", "하늘"], ["#2563eb", "파랑"], ["#1d2f6f", "남색"], ["#7b4fd6", "보라"], ["#f472a6", "분홍"],
+];
+let _colorPop = null;           // {el, box, at: which colour (= how many there are: a new one), pid, want, h, s, v, y}
+
+function _hsvToHex(h, s, v) {
+  const f = n => { const k = (n + h / 60) % 6; return Math.round(255 * (v - v * s * Math.max(0, Math.min(k, 4 - k, 1)))); };
+  return "#" + [f(5), f(3), f(1)].map(x => x.toString(16).padStart(2, "0")).join("");
+}
+function _hexToHsv(hex) {
+  const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255);
+  const v = Math.max(r, g, b), d = v - Math.min(r, g, b);
+  const h = !d ? 0 : v === r ? ((g - b) / d + 6) % 6 : v === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return [h * 60, v ? d / v : 0, v];
+}
+const _isLight = hex => [.299, .587, .114].reduce((sum, k, i) => sum + k * parseInt(hex.slice(i * 2 + 1, i * 2 + 3), 16), 0) > 150;
+// "f50", "#FF5500 " -> "#ff5500"; "" when it is not a colour
+function _readHex(text) {
+  const t = String(text).trim().replace(/^#/, "").toLowerCase();
+  return /^[0-9a-f]{6}$/.test(t) ? "#" + t : /^[0-9a-f]{3}$/.test(t) ? "#" + [...t].map(x => x + x).join("") : "";
+}
+
+function _openColorPop(box, at) {
+  const same = _colorPop && _colorPop.box === box && _colorPop.at === at;
+  _closeColorPop();
+  if (same) return;             // the same square again: close
+  const f = box._field, el = document.createElement("div");
+  el.className = "cpop";
+  el.tabIndex = -1;
+  el.setAttribute("role", "dialog");
+  el.setAttribute("aria-label", f.title);
+  el.innerHTML = `
+    <div class="cpop-presets">${_COLOR_PRESETS.map(([c, name]) => `<button type="button" data-c="${c}" title="${name}" aria-label="${name}" style="background:${c};color:${_isLight(c) ? "#1c1c1e" : "#fff"}">${_svgIcon('<path d="M5 13l4 4L19 7"/>', 12, 3)}</button>`).join("")}</div>
+    <div class="cpop-sv" tabindex="0" role="slider" aria-label="진하기와 밝기" aria-valuenow="0"><i></i></div>
+    <input class="cpop-hue" type="range" min="0" max="359" step="1" aria-label="색상">
+    <div class="cpop-foot">
+      <span class="cpop-now"></span>
+      <input type="text" maxlength="9" spellcheck="false" autocomplete="off" placeholder="#FF5500" aria-label="색 코드">
+      <button type="button" class="cpop-tool drop" title="화면에서 색 찍기" aria-label="화면에서 색 찍기">${_svgIcon('<path d="M13 7l4 4M4 20l1-4 9-9 3 3-9 9-4 1zM15 6l2-2a2 2 0 0 1 3 3l-2 2"/>')}</button>
+      <button type="button" class="cpop-tool del" title="이 색 빼기" aria-label="이 색 빼기">${_svgIcon('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>')}</button>
+    </div>`;
+  const has = f.colors[at];
+  const [h, s, v] = _hexToHsv(has || "#e0702f");
+  const p = _colorPop = { el, box, at, pid: activePid, want: f.colors.join(), h, s, v };
+  const sv = el.querySelector(".cpop-sv"), hue = el.querySelector(".cpop-hue"), hex = el.querySelector("input[type=text]");
+
+  const jump = c => { [p.h, p.s, p.v] = _hexToHsv(c); return _pickColor(c); };
+  el.querySelector(".cpop-presets").addEventListener("click", e => {
+    const b = e.target.closest("button");
+    if (b && !b.classList.contains("used")) jump(b.dataset.c);
+  });
+
+  const move = e => {
+    const r = sv.getBoundingClientRect(), in01 = x => Math.max(0, Math.min(1, x));
+    p.s = in01((e.clientX - r.left) / r.width);
+    p.v = 1 - in01((e.clientY - r.top) / r.height);
+  };
+  const now = () => _hsvToHex(p.h, p.s, p.v);
+  sv.addEventListener("pointerdown", e => {
+    if (e.button || p.drag) return;
+    sv.setPointerCapture(e.pointerId);
+    p.drag = true;
+    move(e);
+    _pickColor(now());
+  });
+  sv.addEventListener("pointermove", e => { if (p.drag) { move(e); _paintColorPop(); } });
+  const drop = () => { if (p.drag) { p.drag = false; _pickColor(now()); } };
+  sv.addEventListener("pointerup", drop);
+  sv.addEventListener("pointercancel", drop);
+  sv.addEventListener("keydown", e => {
+    const by = e.shiftKey ? .1 : .01, d = { ArrowLeft: [-by, 0], ArrowRight: [by, 0], ArrowUp: [0, by], ArrowDown: [0, -by] }[e.key];
+    if (!d) return;
+    e.preventDefault();
+    p.s = Math.max(0, Math.min(1, p.s + d[0]));
+    p.v = Math.max(0, Math.min(1, p.v + d[1]));
+    _pickColor(now());
+  });
+  hue.addEventListener("input", () => { p.h = Number(hue.value); _paintColorPop(); });
+  hue.addEventListener("change", () => _pickColor(now()));
+
+  hex.addEventListener("focus", () => hex.select());
+  hex.addEventListener("input", () => { const c = _readHex(hex.value); if (c && hex.value.replace(/[#\s]/g, "").length === 6) jump(c); });
+  hex.addEventListener("blur", () => { if (_colorPop === p) _paintColorPop(); });
+  const typed = () => {
+    if (!hex.value.trim()) return true;
+    const c = _readHex(hex.value);
+    if (c && jump(c)) return true;
+    showToast(c ? "이미 넣은 색이에요" : "색 코드는 #FF5500처럼 적어 주세요", "warn");
+    return false;
+  };
+
+  const dropper = el.querySelector(".drop");
+  dropper.hidden = !window.EyeDropper;
+  dropper.addEventListener("click", async () => {
+    let c = "";
+    p.dropping = true;
+    try { c = _readHex((await new EyeDropper().open()).sRGBHex); }
+    catch (e) { if (e.name !== "AbortError") showToast("화면에서 색을 찍지 못했어요", "warn"); }
+    p.dropping = false;
+    if (c && _colorPop === p && !jump(c)) showToast("이미 넣은 색이에요", "warn");
+  });
+  el.querySelector(".del").addEventListener("click", () => {
+    const { colors, onChange } = box._field;
+    _closeColorPop();
+    onChange(colors.filter((_, k) => k !== p.at));
+  });
+  // The app's own keys (Enter = Generate, Escape = clear the selection) stay out of it.
+  el.addEventListener("keydown", e => {
+    e.stopPropagation();
+    if (e.key === "Escape" || (e.key === "Enter" && !e.isComposing && !e.target.closest("button") && (e.target !== hex || typed()))) {
+      e.preventDefault();
+      const back = p.at;
+      _closeColorPop();
+      (box.querySelectorAll(".color-swatch, .color-add")[back] || box.querySelector("button"))?.focus();
+    }
+  });
+  document.body.appendChild(el);
+  _syncColorPop();
+  el.focus({ preventScroll: true });
+}
+
+function _closeColorPop() {
+  if (!_colorPop) return;
+  const { el, box } = _colorPop;
+  _colorPop = null;
+  el.remove();
+  box.querySelectorAll(".on").forEach(x => x.classList.remove("on"));
+}
+
+// false: another square already has this colour, so nothing changed
+function _pickColor(hex) {
+  const p = _colorPop, { colors, onChange } = p.box._field;
+  const free = !colors.some((c, k) => c === hex && k !== p.at);
+  if (free && colors[p.at] !== hex) {
+    const list = p.at < colors.length ? colors.map((c, k) => (k === p.at ? hex : c)) : [...colors, hex];
+    p.want = list.join();
+    onChange(list);             // redraws the field, which comes back through _syncColorPop
+  } else if (!free && colors[p.at]) {
+    [p.h, p.s, p.v] = _hexToHsv(colors[p.at]);          // the picker goes back to the colour this square still has
+  }
+  if (_colorPop === p) _paintColorPop();
+  return free;
+}
+
+// The field was drawn again: by the picker itself, or because the colours are other ones now (tab, model, Load) - then
+// it has nothing left to edit.
+function _syncColorPop() {
+  const p = _colorPop, f = p.box._field;
+  if (p.pid !== activePid || p.want !== f.colors.join() || !p.box.offsetParent) { _closeColorPop(); return; }
+  p.box.querySelectorAll(".color-swatch, .color-add").forEach((b, k) => b.classList.toggle("on", k === p.at));
+  p.el.querySelector(".del").hidden = p.at >= f.colors.length;
+  p.el.querySelectorAll(".cpop-presets button").forEach(b => b.classList.toggle("used", f.colors.includes(b.dataset.c)));
+  // Under the whole field, so the squares stay in sight; above it when there is no room. Always from the first square
+  // on: adding one colour after another, the picker stays where it is.
+  const at = (p.box.querySelectorAll(".color-swatch, .color-add")[p.at] || p.box).getBoundingClientRect();
+  const field = p.box.closest(".colors-box").getBoundingClientRect(), w = p.el.offsetWidth, h = p.el.offsetHeight;
+  const left = Math.max(8, Math.min(p.box.getBoundingClientRect().left - 12, innerWidth - w - 8));
+  const below = field.bottom + 6 + h <= innerHeight - 8;
+  const top = below ? field.bottom + 6 : Math.max(8, field.top - 6 - h);
+  p.y = field.top;
+  p.el.style.left = left + "px";
+  p.el.style.top = top + "px";
+  p.el.style.transformOrigin = `${at.left + at.width / 2 - left}px ${below ? "0" : "100%"}`;
+  _paintColorPop();
+}
+
+function _paintColorPop() {
+  const { el, box, at, h, s, v, drag } = _colorPop;
+  const hex = _hsvToHex(h, s, v), text = el.querySelector("input[type=text]"), sv = el.querySelector(".cpop-sv");
+  const isNew = at >= box._field.colors.length;
+  el.style.setProperty("--hue", `hsl(${h} 100% 50%)`);
+  sv.firstElementChild.style.cssText = `left:${s * 100}%;top:${(1 - v) * 100}%;background:${hex}`;
+  sv.setAttribute("aria-valuetext", hex.toUpperCase());
+  el.querySelector(".cpop-hue").value = Math.round(h) % 360;
+  el.querySelector(".cpop-now").style.background = hex;
+  if (document.activeElement !== text) text.value = isNew ? "" : hex.toUpperCase();
+  const sw = box.querySelectorAll(".color-swatch")[at];
+  if (sw) sw.style.background = drag || document.activeElement === el.querySelector(".cpop-hue") ? hex : box._field.colors[at];
+}
+
+document.addEventListener("pointerdown", e => {
+  if (_colorPop && !_colorPop.dropping && !_colorPop.el.contains(e.target) && !e.target.closest(".color-swatch, .color-add")) _closeColorPop();
+}, true);
+// Closed once its field has really moved from where the picker was put (the panel was scrolled).
+document.addEventListener("scroll", () => {
+  if (_colorPop && Math.abs(_colorPop.box.closest(".colors-box").getBoundingClientRect().top - _colorPop.y) > 2) _closeColorPop();
+}, true);
+window.addEventListener("resize", () => _closeColorPop());
+
+// Any W x H -> the nearest size the model takes. The same arithmetic as vendors.py fit_custom, which decides on send.
+function _vendorFitCustom(w, h, rule) {
+  const a = rule.align, r = rule.ratio, g = rule.grid || 1;
+  const px = (x, y) => Math.ceil(x / g) * g * Math.ceil(y / g) * g;     // the pixels the company counts
+  const w0 = Math.max(1, Math.round(Number(w) || 0)), h0 = Math.max(1, Math.round(Number(h) || 0));
+  let fw = w0, fh = h0;
+  if (fw > r * fh) fh = fw / r;
+  else if (fh > r * fw) fw = fh / r;
+  const scale = s => { fw *= s; fh *= s; };
+  if (Math.max(fw, fh) > rule.max_side) scale(rule.max_side / Math.max(fw, fh));
+  if (fw * fh > rule.max_px) scale(Math.sqrt(rule.max_px / (fw * fh)));
+  while (g > 1 && px(Math.floor(fw + 0.5), Math.floor(fh + 0.5)) > rule.max_px) scale(0.9995);   // both sides, so the shape stays
+  if (Math.min(fw, fh) < rule.min_side) scale(rule.min_side / Math.min(fw, fh));
+  if (fw * fh < rule.min_px) scale(Math.sqrt(rule.min_px / (fw * fh)));
+  let iw = Math.floor(fw / a + 0.5) * a, ih = Math.floor(fh / a + 0.5) * a;
+  for (let n = 0; n < 64; n++) {
+    if (px(iw, ih) > rule.max_px || Math.max(iw, ih) > rule.max_side) {
+      if (iw >= ih) iw -= a; else ih -= a;
+    } else if (Math.min(iw, ih) < rule.min_side || px(iw, ih) < rule.min_px || Math.max(iw, ih) > r * Math.min(iw, ih)) {
+      if (iw <= ih) iw += a; else ih += a;
+    } else break;
+  }
+  const notes = [];
+  if (iw !== w0 || ih !== h0) {
+    notes.push(Math.abs(iw - w0) < a && Math.abs(ih - h0) < a ? `${a}배수 정렬` : "모델이 받는 크기로 조정");
+  }
+  return { w: iw, h: ih, notes };
 }
 
 // ---- Personal edition: Atlas Cloud, one key for every model (2026-12-09) ----
@@ -1851,7 +2316,7 @@ function repopulateSelect(id, values, preferred, fallback) {
   values.forEach(v => {
     const opt = document.createElement("option");
     opt.value = v;
-    opt.textContent = (v === "auto") ? "Auto" : (v === "custom") ? "Custom" : v;  // sentinels capitalised
+    opt.textContent = (v === "auto") ? "Auto" : (v === "custom") ? "Custom" : (v === "source") ? "원본 크기" : v;  // sentinels
     sel.appendChild(opt);
   });
   // H7: prefer the loaded value, else the model's sane default, else last.
@@ -2017,7 +2482,7 @@ function applyModelSpec(model, preserved) {
   // H8: migrate the wrong "0.5K" token (shipped v1201/02) back to "512px".
   const prefRes = preserved ? migrateResolution(preserved.resolution) : undefined;
   repopulateSelect("aspectSelect",     spec.aspects,     preserved?.aspect, spec.defaultAspect);
-  repopulateSelect("resolutionSelect", spec.resolutions, prefRes,           preferredResolution(model, prefRes));
+  repopulateSelect("resolutionSelect", _resolutionsOf(spec), prefRes,       preferredResolution(model, prefRes));
   const rw = document.getElementById("resolutionWrap");
   if (rw) rw.style.display = (spec.showResolution === false) ? "none" : "";
   repopulateSelect("countSelect",      spec.counts,      preserved?.count);
@@ -2069,7 +2534,7 @@ function applyModelSpec(model, preserved) {
   const refHintEl = document.getElementById("refLimitHint");
   if (refHintEl) {
     refHintEl.textContent = spec.refHint;
-    refHintEl.classList.toggle("hint-warn", isOpenAI);
+    refHintEl.classList.toggle("hint-warn", isOpenAI || spec.vendor === "recraft");
   }
   // Format and GIF values. Set before _syncFormatUI, which decides what shows
   // (and, by way of toggleCustomWrap, the Custom pixel inputs) from them.
@@ -2080,6 +2545,7 @@ function applyModelSpec(model, preserved) {
     document.getElementById("gifSecInput").value = String(+(_gifFrameCount() * preserved.gif_frame_ms / 1000).toFixed(2));
   }
   _syncFormatUI();
+  _syncVendorUI();
 }
 
 // "1K/2K/4K"는 모델마다 실제 픽셀이 다른 라벨이므로(GPT 4K=8.29M, Seedream 4.5 4K=4096²,
@@ -2181,7 +2647,7 @@ function openModelPrefs() {
       qSel.appendChild(o);
     } else {
       const oTop = document.createElement("option");
-      oTop.value = ""; oTop.textContent = `최대 (${spec.defaultQuality})`;
+      oTop.value = ""; oTop.textContent = `${spec.vendor ? "기본" : "최대"} (${spec.defaultQuality})`;
       qSel.appendChild(oTop);
       qList.forEach(q => {
         const o = document.createElement("option");
@@ -2321,6 +2787,11 @@ function _cLcm(a,b){ return a/_cGcd(a,b)*b; }
 // cap (edge<=3840, pixels<=8.29M, ratio<=3:1). Returns [W,H] or null.
 function _customMaxAtRatio(p, q) {
   const _m = document.getElementById("modelSelect").value;
+  const _rule = getModelSpec(_m).custom;
+  if (_rule) {
+    const s = _rule.max_side / Math.max(p, q), r = _vendorFitCustom(p * s, q * s, _rule);
+    return [r.w, r.h];
+  }
   if (_m && _m.indexOf("seedream-") === 0) {
     // Seedream: no edge cap; largest 16-multiple size at ~this ratio within the
     // model's max-pixel budget (ratio clamped to <=16:1). gpt's 3840/8.29M caps
@@ -2420,6 +2891,8 @@ function seedreamCustomSize(model, w, h) {
 function customCorrectSize(w, h) {
   const model = document.getElementById("modelSelect").value;
   if (model && model.indexOf("seedream-") === 0) return seedreamCustomSize(model, w, h);
+  const rule = getModelSpec(model).custom;
+  if (rule) return _vendorFitCustom(w, h, rule);
   return gpt2CustomSize(w, h);
 }
 
@@ -2469,6 +2942,12 @@ function toggleCustomWrap() {
   }
   if (resNote) resNote.style.display = active ? "" : "none";
   if (active) updateCustomPreview();
+  // "원본 크기": the reference decides the ratio, so that menu steps aside the same way.
+  const src = sourceSizeActive();
+  const aspSel = document.getElementById("aspectSelect");
+  aspSel.disabled = src;
+  aspSel.style.display = src ? "none" : "";
+  document.getElementById("aspectSourceNote").style.display = src ? "" : "none";
 }
 
 function _customDebouncedSave() {
@@ -2752,9 +3231,20 @@ function resetSetup() {
   _panelWant = { ..._PANEL_WANT_EMPTY };
   if (_modelPrefs.keep_panel) _rememberPanel();
   // 기본 모델이 숨겨져 있어도 리셋이 조용히 실패하지 않게 목록부터 재구성.
-  rebuildModelSelect("gemini-3-pro-image");
-  document.getElementById("modelSelect").value = "gemini-3-pro-image";
-  applyModelSpec("gemini-3-pro-image");
+  const model = defaultModel();
+  rebuildModelSelect(model);
+  document.getElementById("modelSelect").value = model;
+  // The default model also takes 8K and a transparent background: a reset must not carry either over.
+  const res = document.getElementById("resolutionSelect");
+  const start = getModelSpec(model).startResolution;
+  if (start && _RES_RANK[res.value] > _RES_RANK[start]) {
+    // With "keep the panel" on, the remembered value is that same 8K: forget it too.
+    if (_modelPrefs.keep_panel) _panelWant.resolution = start;
+    res.value = preferredResolution(model);
+  }
+  const bg = document.getElementById("bgTransparentChk");
+  if (bg && bg.checked) { bg.checked = false; onBgTransparentChange(false); }
+  applyModelSpec(model);
   // Close the mention menu if it was open over a box we're about to wipe —
   // otherwise the menu keeps referencing a detached textarea and the next
   // keystroke throws because mentionTarget.textarea is no longer in the DOM.
@@ -3383,6 +3873,7 @@ async function refreshRefs() {
   // Atlas mode: with references the picture goes to the model's edit endpoint, whose list can differ
   // (GPT 2.6 Flare edit has no 1K 1:1) - the panel follows.
   if (atlasMode() && (refCount > 0) !== _atlasEditShown) _reapplyPanel();
+  _syncRefSettings();
   refFilledSlots = new Set();
   (d.refs || []).forEach((ref, i) => { if (!ref.empty) refFilledSlots.add(i + 1); });
   // Auto-follow slot-1 dimensions into the Custom inputs (no chip click needed).
@@ -4070,6 +4561,10 @@ async function refreshGallery() {
       seedream: { cls: "seedream", text: " [D]" },
       reve: { cls: "reve", text: " [R]" },
       atlas: { cls: "atlas", text: " [A]" },     // personal edition, sent through Atlas Cloud
+      bfl: { cls: "bfl", text: " [F]" },
+      recraft: { cls: "recraft", text: " [C]" },
+      ideogram: { cls: "ideogram", text: " [I]" },
+      meta: { cls: "meta", text: " [M]" },
     };
     const bm = badgeMap[item.api_used] || badgeMap.studio;
     badge.className = "api-badge " + bm.cls;
@@ -4089,7 +4584,11 @@ async function refreshGallery() {
       // Custom: show the real output pixels + ratio (the "4K"/"custom" labels are vague).
       const gs = item.generation_settings || {};
       const cw = Number(gs.custom_w), ch = Number(gs.custom_h);
-      if (cw > 0 && ch > 0) {
+      // FLUX · Ideogram · Muse: the server wrote the size it sent. Correcting again would use the model on screen now.
+      const sent = (MODEL_SPECS[_itemModel(item)] || {}).custom && /^(\d+)×(\d+)$/.exec(item.resolution || "");
+      if (sent) {
+        parts.push(item.resolution, `${(Math.max(+sent[1], +sent[2]) / Math.min(+sent[1], +sent[2])).toFixed(2)}:1`);
+      } else if (cw > 0 && ch > 0) {
         const c = customCorrectSize(cw, ch);   // mirrors the server correction = actual output size
         parts.push(`${c.w}×${c.h}`);
         parts.push(`${(Math.max(c.w, c.h) / Math.min(c.w, c.h)).toFixed(2)}:1`);
@@ -4859,7 +5358,7 @@ async function _generate() {
 async function stopGenerate() {
   await api("/api/stop", { method: "POST" });
   // Atlas has no cancel: a picture it already took is billed even though the app stops waiting for it.
-  showToast(atlasRoute() ? "멈추는 중… 아틀라스엔 취소가 없어, 이미 접수된 그림은 값이 나갈 수 있어요" : "Stopping...", "warn");
+  showToast(atlasRoute() && !getModelSpec(document.getElementById("modelSelect").value).vendor ? "멈추는 중… 아틀라스엔 취소가 없어, 이미 접수된 그림은 값이 나갈 수 있어요" : "Stopping...", "warn");
 }
 
 function updateGenUI(gen, outstanding) {
@@ -5123,6 +5622,7 @@ async function refreshApiStatus() {
   }
   const seedreamDot = document.getElementById("seedreamDot");
   if (seedreamDot) seedreamDot.className = "dot " + (d.seedream || "disconnected");
+  _syncVendorDots(d);
   if (PERSONAL && d.route) {
     // Switched from somewhere else, or Atlas's list was fetched again (models open / close): follow it.
     if (!_routeSwitching && (d.route !== _route || (d.atlas_at && _atlas && d.atlas_at !== _atlas.fetched_at))) _atlasResync();
@@ -5209,9 +5709,18 @@ const _MYKEY_ROWS = [
     note: "조직 인증이 필요해요", noteUrl: "https://platform.openai.com/settings/organization/general" },
   { p: "ark", name: "BytePlus", what: "Seedream", url: "https://console.byteplus.com/ark/region:ark+ap-southeast-1/apiKey",
     note: "모델마다 콘솔에서 활성화가 필요해요" },
+  // vendor: Atlas does not have these models, so their own key is used in both ways of sending.
+  { p: "bfl", vendor: true, name: "Black Forest Labs", what: "FLUX", url: "https://dashboard.bfl.ai",
+    note: "충전한 크레딧에서 나가요" },
+  { p: "recraft", vendor: true, name: "Recraft", what: "일러스트 · SVG", url: "https://www.recraft.ai/app/api/api-keys",
+    note: "API 유닛을 따로 충전해야 해요" },
+  { p: "ideogram", vendor: true, name: "Ideogram", what: "글자 · 투명 배경", url: "https://ideogram.ai/platform",
+    note: "키는 만들 때 한 번만 보여요" },
+  { p: "meta", vendor: true, name: "Meta", what: "Muse Image", url: "https://dev.meta.ai/api-keys",
+    note: "키는 만들 때 한 번만 보여요" },
 ];
-// Atlas Cloud (2026-12-09): one key for every model, used when the switch at the top says so.
-const _MYKEY_ATLAS_ROW = { p: "atlas", name: "Atlas Cloud", what: "모든 모델", url: "https://www.atlascloud.ai/console/api-keys",
+// Atlas Cloud (2026-12-09): one key for every model it has, used when the switch at the top says so.
+const _MYKEY_ATLAS_ROW = { p: "atlas", name: "Atlas Cloud", what: "Gemini · GPT Image · Seedream", url: "https://www.atlascloud.ai/console/api-keys",
   note: "충전한 잔액에서 나가요" };
 const _MYKEY_PREFIX = { "gemini-": "studio", "gpt-image-": "openai", "seedream-": "ark" };
 const _MYKEY_ERR = {
@@ -5222,6 +5731,7 @@ const _MYKEY_ERR = {
 };
 let _myKeys = null;             // {phase, keys: {provider: {set, tail, state, models_off}}}
 let _myKeyMsg = {};             // provider -> {text, cls} shown under the row until the next refresh
+let _myKeyOpen = "";            // the one row that is unfolded
 
 function applyEditionUI() {
   if (!PERSONAL) return;
@@ -5294,6 +5804,7 @@ function _atlasResync() {
         await refreshAtlas();
         rebuildModelSelect();
         _reapplyPanel();
+        _blankTabToOpenModel();
         _syncRouteDots();
         if (_myKeys) { _renderMyKeysBtn(_myKeys); renderPersonalBanner({ phase: _myKeys.phase }); }
         if (!document.getElementById("myKeysModal").classList.contains("hidden")) _renderMyKeyRows();
@@ -5303,6 +5814,19 @@ function _atlasResync() {
     }
   })();
   return _atlasSyncP;
+}
+
+// An empty tab standing on the default model when Atlas does not have it (the switch was flipped after the tab was
+// made): it moves to the model new tabs start on there. A tab with anything in it keeps its model, locked.
+function _blankTabToOpenModel() {
+  const sel = document.getElementById("modelSelect");
+  const model = defaultModel();
+  if (!PERSONAL || _localTabOps || model === DEFAULT_MODEL || sel.value !== DEFAULT_MODEL) return;
+  if (refCount || allGalleryPaths.length || document.getElementById("fixedPrompt").value.trim()
+      || [...document.querySelectorAll(".prompt-section-box")].some(el => el.value.trim())) return;
+  rebuildModelSelect(model);
+  applyModelSpec(model);
+  saveSettings({ auto: true });
 }
 
 let _routeSwitching = false;      // the status poll leaves the route alone while the switch runs
@@ -5337,7 +5861,8 @@ async function setRoute(route) {
 }
 
 function _modelLock(m) {
-  if (atlasRoute()) {
+  const vendor = (MODEL_SPECS[migrateModelId(m)] || {}).vendor;
+  if (atlasRoute() && !vendor) {
     const k = _myKeys && _myKeys.keys && _myKeys.keys.atlas;
     if (_myKeys && _myKeys.keys && !(k && k.set)) return "아틀라스 키 필요";
     if (!_atlas || !_atlas.models) return "";
@@ -5347,9 +5872,9 @@ function _modelLock(m) {
   }
   if (!_myKeys || !_myKeys.keys) return "";
   const prov = Object.keys(_MYKEY_PREFIX).find(px => String(m || "").startsWith(px));
-  const k = prov ? _myKeys.keys[_MYKEY_PREFIX[prov]] : null;
+  const k = _myKeys.keys[vendor || _MYKEY_PREFIX[prov]];
   if (!k) return "";
-  if (!k.set) return "키 필요";
+  if (!k.set) return atlasRoute() ? "직통 키 필요" : "키 필요";
   if ((k.models_off || []).includes(m)) return "활성화 필요";
   return "";
 }
@@ -5366,7 +5891,7 @@ async function refreshMyKeys() {
   if (!document.getElementById("myKeysModal").classList.contains("hidden")) _renderMyKeyRows();
 }
 
-// The sidebar button: key tile + how many of the three keys are in. Each company's state is shown live by
+// The sidebar button: key tile + how many of the keys are in. Each company's state is shown live by
 // the top-right dots (user 2026-11-24) - this only sets their tooltips, the colours come from /api/status.
 function _renderMyKeysBtn(d) {
   const keys = (d && d.keys) || {};
@@ -5375,13 +5900,13 @@ function _renderMyKeysBtn(d) {
   if (!btn || !t) return;
   let n = 0;
   const tips = [];
-  const dotOf = { studio: "studioDot", openai: "openaiDot", ark: "seedreamDot" };
+  const dotOf = { studio: "studioDot", openai: "openaiDot", ark: "seedreamDot" };       // the others: <provider>Dot
   _MYKEY_ROWS.forEach(r => {
     const k = keys[r.p] || {};
     if (k.set) n++;
     const tip = r.name + " — " + _myKeyStateText(k).text;
     tips.push(tip);
-    const dot = document.getElementById(dotOf[r.p]);
+    const dot = document.getElementById(dotOf[r.p] || r.p + "Dot");
     if (dot) {
       dot.title = tip;
       if (dot.nextElementSibling) dot.nextElementSibling.title = tip;
@@ -5398,10 +5923,10 @@ function _renderMyKeysBtn(d) {
     // One key does it all here: the count is that key.
     t.textContent = "Atlas";
     btn.classList.toggle("needs", !ak.set);
-    btn.title = ["내 키 · 아틀라스 클라우드 키 하나로 보내는 중", atip].join(String.fromCharCode(10));
+    btn.title = ["내 키 · 아틀라스 클라우드 키로 보내는 중", atip, ...tips.filter((_, i) => _MYKEY_ROWS[i].vendor)].join(String.fromCharCode(10));
     return;
   }
-  t.textContent = n + "/3";
+  t.textContent = n + "/" + _MYKEY_ROWS.length;
   btn.classList.toggle("needs", n === 0);
   btn.title = ["내 키 · 눌러서 넣기·바꾸기"].concat(tips).join(String.fromCharCode(10));
 }
@@ -5413,6 +5938,14 @@ function _myKeyStateText(k) {
   let text = "✓ 확인됨 …" + k.tail;
   if ((k.models_off || []).length) text += " · 콘솔에서 활성화 필요: " + k.models_off.map(m => (MODEL_LABELS[m] || m)).join(", ");
   return { text, cls: "ok" };
+}
+
+// The same, short enough for the folded row.
+function _myKeyShort(k) {
+  if (!k || !k.set) return { text: "키 없음", cls: "" };
+  if (k.state === "rejected") return { text: "거절됨 …" + k.tail, cls: "bad" };
+  if (k.state === "unchecked") return { text: "확인 전 …" + k.tail, cls: "" };
+  return (k.models_off || []).length ? { text: "활성화 필요 …" + k.tail, cls: "bad" } : { text: "✓ …" + k.tail, cls: "ok" };
 }
 
 // The switch at the top of my keys: each company's key, or one Atlas Cloud key. Made here (personal only).
@@ -5441,11 +5974,17 @@ function _renderMyKeysRoute(box) {
     lab.append(inp, document.createTextNode(" " + label));
     el.appendChild(lab);
   });
+  if (atlasRoute()) {
+    const why = document.createElement("div");
+    why.className = "mykeys-route-head";
+    why.textContent = "FLUX · Recraft · Ideogram · Muse는 아틀라스에 없어서 그 회사 키로 보내요.";
+    el.appendChild(why);
+  }
   const foot = document.querySelector("#myKeysModal .mykeys-foot");
   if (foot) {
     foot.textContent = "";
     foot.append("키는 이 PC · 이 윈도우 계정에서만 풀리게 암호화해 둬요.", document.createElement("br"),
-      atlasRoute() ? "생성 요금은 아틀라스 클라우드에 충전한 잔액에서 나가요." : "생성 요금은 각 회사가 본인 계정에 청구해요.");
+      atlasRoute() ? "생성 요금은 아틀라스 잔액에서, 회사 키로 보낸 것은 그 회사 계정에서 나가요." : "생성 요금은 각 회사가 본인 계정에 청구해요.");
   }
 }
 
@@ -5455,16 +5994,33 @@ function _renderMyKeyRows() {
   box.textContent = "";
   _renderMyKeysRoute(box);
   const atlas = atlasRoute();
-  _MYKEY_ROWS.concat([_MYKEY_ATLAS_ROW]).forEach(r => {
+  // The rows in use come first; those of the way not in use stay under them (switching back finds them as they were), dimmed.
+  const unused = r => !r.vendor && (r.p === "atlas") !== atlas;
+  const all = [_MYKEY_ATLAS_ROW, ..._MYKEY_ROWS];
+  [...all.filter(r => !unused(r)), ...all.filter(unused)].forEach(r => {
     const k = (_myKeys && _myKeys.keys && _myKeys.keys[r.p]) || {};
+    const open = _myKeyOpen === r.p;
     const row = document.createElement("div");
-    // The rows of the way not in use stay (switching back finds them as they were), dimmed.
-    row.className = "mykey-row" + ((r.p === "atlas") !== atlas ? " dim" : "");
-    const head = document.createElement("div");
+    row.className = "mykey-row" + (unused(r) ? " dim" : "") + (open ? " open" : "");
+    const head = document.createElement("button");
+    head.type = "button";
     head.className = "mykey-head";
-    head.innerHTML = '<span class="mykey-name"></span><span class="mykey-what"></span>';
+    head.id = "mykeyhead-" + r.p;
+    head.setAttribute("aria-expanded", String(open));
+    head.innerHTML = '<span class="mykey-name"></span><span class="mykey-what"></span><span class="mykey-short"></span>'
+      + _svgIcon('<path d="M6 9l6 6 6-6"/>', 14);
     head.children[0].textContent = r.name;
     head.children[1].textContent = r.what;
+    const short = _myKeyShort(k);
+    head.children[2].textContent = short.text;
+    head.children[2].className = "mykey-short " + short.cls;
+    head.onclick = () => {
+      _myKeyOpen = open ? "" : r.p;
+      _renderMyKeyRows();
+      document.getElementById(open ? "mykeyhead-" + r.p : "mykey-" + r.p)?.focus();
+    };
+    const body = document.createElement("div");
+    body.className = "mykey-body";
     const line = document.createElement("div");
     line.className = "mykey-line";
     const inp = document.createElement("input");
@@ -5504,7 +6060,8 @@ function _renderMyKeyRows() {
     } else {
       note.append(document.createTextNode(r.note));
     }
-    row.append(head, line, st, note);
+    body.append(line, st, note);
+    row.append(head, body);
     box.appendChild(row);
   });
 }
@@ -5512,6 +6069,7 @@ function _renderMyKeyRows() {
 async function openMyKeys() {
   if (!PERSONAL) return;
   _myKeyMsg = {};
+  _myKeyOpen = "";
   await refreshMyKeys();
   _renderMyKeyRows();
   document.getElementById("myKeysModal").classList.remove("hidden");
@@ -5559,7 +6117,7 @@ function renderPersonalBanner(gw) {
   }
   let el = document.getElementById("gwBanner");
   const none = _myKeys && _myKeys.keys && (atlasRoute()
-    ? !(_myKeys.keys.atlas && _myKeys.keys.atlas.set)
+    ? ![_MYKEY_ATLAS_ROW, ..._MYKEY_ROWS.filter(r => r.vendor)].some(r => _myKeys.keys[r.p] && _myKeys.keys[r.p].set)
     : !_MYKEY_ROWS.some(r => _myKeys.keys[r.p] && _myKeys.keys[r.p].set));
   let title = "";
   if (phase === "unreadable") title = "저장해 둔 키를 열지 못했어요 — 다시 넣어 주세요";
@@ -6229,6 +6787,7 @@ document.getElementById("resolutionSelect").addEventListener("change", e => {
   _panelWant.resolution = e.target.value;
   // Atlas mode: the ratio menu belongs to the resolution - fill it again (a ratio this one lacks moves).
   if (atlasMode()) { delete _routeWant.resolution; _reapplyPanel(); }
+  toggleCustomWrap();              // "원본 크기" puts the ratio menu aside, any other tier brings it back
 });
 document.getElementById("aspectSelect").addEventListener("change", () => { delete _routeWant.aspect; });
 document.getElementById("qualitySelect").addEventListener("change", e => {

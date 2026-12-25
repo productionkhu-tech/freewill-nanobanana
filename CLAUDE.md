@@ -3,7 +3,7 @@
 멀티 프로바이더 AI 이미지 생성 데스크톱 앱 (Flask + pywebview + PyInstaller).
 이 문서 하나로 **구조 · 원리 · 규칙 · 배포 · 관리**를 파악할 수 있게 씁니다. 낡은 내용을 발견하면 즉시 고칠 것.
 
-> 최종 갱신: 2026-12-10 (게이트웨이: 관리자 페이지 기간 버튼·'오늘'을 UTC 로 통일, 동기화 시각은 한국 시각, 시트는 3,000행까지 읽고 닿으면 멈춤 — 사용량 날짜는 UTC·수집 유실 없음 §6.1.1. 0902: 개인판 아틀라스 클라우드 토글 — 키 하나로 모든 이미지 모델, 패널은 아틀라스가 받는 값만, 독립 검토 2회 · **개인판 기능·규칙은 [개인판_안내.md](개인판_안내.md) 한 곳에** §2.5. 0901: 나노바나나 3 — 8K·투명 배경·PNG 로 받기, 4K 에서 시작, 메뉴는 3 Pro 바로 아래(별은 3 Pro 그대로) §6.1 · 대시보드 단가 행. 2701: 시드림 5.5 4K — API 가 8,294,400px 까지 받는다, 비율마다 정확한 픽셀로 §6.1 ·  시드림 레퍼런스가 30 MiB(base64)·3600만 화소를 넘으면 앱이 맞춰 보낸다 — 다른 PC 의 400 'input image 31.74 MiB exceeds 30 MiB' §6.1·§7. 2402: 개인판 '내 키' 버튼은 열쇠+개수만, 회사별 키 상태는 오른쪽 위 점이 실시간으로 · 업데이트해도 키가 남는 이름들을 시험으로 고정 §2.5. 2401 개인판 — 같은 소스로 회사와 아무 관련 없는 `NanoBanana-Personal.exe` 를 따로 만들어 공개 저장소로 배포 §2.5·규칙 28~31·§4.6·§7, `_MEI` 청소가 쓰는 중인 폴더를 안 건드림. 1901 — 미니창은 본창이 뜬 뒤 앱이 직접 만든다(pywebview 의 10초 제한 피함) §2.4·규칙 26·§7. 1801: 에이전트 프롬프트는 글자만 · PowerShell 객체로 부푼 프로젝트 파일을 열 때 정리 · 큰 파일은 목록에서 훑기만 §2.2·규칙 27·§7. 1702: 미니창에서 같은 일 여러 번 = 한 줄 ×N §2.4. 1701: 본창과 미니창 둘 중 하나만. 1601: 미니창(작업 상태를 화면 구석에, 시댄스 미니창과 자리 나누기) §2.4·규칙 26, DPI 모니터별 v2. 1301: 묶음 id 를 실행 내내 기억해 두 번 생성 막음 · 레퍼런스 읽는 사이 닫힌 탭엔 생성 안 함 §2.2·규칙 25. 1201: Gemini 512 를 문서 값 "512" 로 §6.1. 1001: 시드림 5.5·투명 배경 §6.1, 재시도 판단을 예외 우선으로 §7)
+> 최종 갱신: 2026-12-25 (v2026-12-2501: 새 이미지 모델 FLUX · Recraft · Ideogram · Muse 두 판 같이, 기본 모델은 나노바나나 3 — §6.1. **새 게이트웨이와 회사 키는 아직** — 그 전까지 회사판 메뉴에선 '키 준비 중'. 12/10 게이트웨이: 관리자 페이지 기간 버튼·'오늘'을 UTC 로 통일, 동기화 시각은 한국 시각, 시트는 3,000행까지 읽고 닿으면 멈춤 — 사용량 날짜는 UTC·수집 유실 없음 §6.1.1. 0902: 개인판 아틀라스 클라우드 토글 — 키 하나로 모든 이미지 모델, 패널은 아틀라스가 받는 값만, 독립 검토 2회 · **개인판 기능·규칙은 [개인판_안내.md](개인판_안내.md) 한 곳에** §2.5. 0901: 나노바나나 3 — 8K·투명 배경·PNG 로 받기, 4K 에서 시작, 메뉴는 3 Pro 바로 아래(별은 3 Pro 그대로) §6.1 · 대시보드 단가 행. 2701: 시드림 5.5 4K — API 가 8,294,400px 까지 받는다, 비율마다 정확한 픽셀로 §6.1 ·  시드림 레퍼런스가 30 MiB(base64)·3600만 화소를 넘으면 앱이 맞춰 보낸다 — 다른 PC 의 400 'input image 31.74 MiB exceeds 30 MiB' §6.1·§7. 2402: 개인판 '내 키' 버튼은 열쇠+개수만, 회사별 키 상태는 오른쪽 위 점이 실시간으로 · 업데이트해도 키가 남는 이름들을 시험으로 고정 §2.5. 2401 개인판 — 같은 소스로 회사와 아무 관련 없는 `NanoBanana-Personal.exe` 를 따로 만들어 공개 저장소로 배포 §2.5·규칙 28~31·§4.6·§7, `_MEI` 청소가 쓰는 중인 폴더를 안 건드림. 1901 — 미니창은 본창이 뜬 뒤 앱이 직접 만든다(pywebview 의 10초 제한 피함) §2.4·규칙 26·§7. 1801: 에이전트 프롬프트는 글자만 · PowerShell 객체로 부푼 프로젝트 파일을 열 때 정리 · 큰 파일은 목록에서 훑기만 §2.2·규칙 27·§7. 1702: 미니창에서 같은 일 여러 번 = 한 줄 ×N §2.4. 1701: 본창과 미니창 둘 중 하나만. 1601: 미니창(작업 상태를 화면 구석에, 시댄스 미니창과 자리 나누기) §2.4·규칙 26, DPI 모니터별 v2. 1301: 묶음 id 를 실행 내내 기억해 두 번 생성 막음 · 레퍼런스 읽는 사이 닫힌 탭엔 생성 안 함 §2.2·규칙 25. 1201: Gemini 512 를 문서 값 "512" 로 §6.1. 1001: 시드림 5.5·투명 배경 §6.1, 재시도 판단을 예외 우선으로 §7)
 
 ---
 
@@ -14,7 +14,8 @@
   PC 에는 그 윈도우 계정만 풀 수 있는 암호화 파일(출입증·키 사본)만 남는다. 새 PC 는 관리자 승인(4자리 번호). §2.1
 - **프론트**: HTML/CSS/JS를 Flask가 서빙, pywebview(WebView2) 창에서 렌더
 - **백엔드**: Flask 127.0.0.1:5656, `app.py` 단일 파일에 상태+라우트 전부
-- **프로바이더 3사**: Google Gemini(Vertex/Studio) · OpenAI gpt-image-2 / 2.5 / 2.6 · BytePlus Seedream
+- **프로바이더 7사**: Google Gemini(Vertex/Studio) · OpenAI gpt-image-2 / 2.5 / 2.6 · BytePlus Seedream ·
+  FLUX(Black Forest Labs) · Recraft · Ideogram · Muse(Meta) (v2026-12-2501~, 두 판 다, `vendors.py`. 회사판은 게이트웨이에 키를 넣어야 열린다 — §6.1 '크레딧으로 청구하는 세 회사' · 'Muse Image 2')
   (Reve는 2026-09 API 서비스 종료로 제거 — 구 프로젝트의 reve-create는 로드 시 기본 모델로 자동 폴백)
 - **멀티 프로젝트 탭**: 앱 상태는 `_Shared`(앱 전역) + 프로젝트별 `AppState` N개.
   `state`는 "이 요청이 다루는 프로젝트"를 가리키는 프록시라 기존 라우트는 그대로 동작
@@ -22,7 +23,7 @@
   화면의 탭도, 그 탭의 입력칸도 안 바뀐다. 모르는 pid 는 404. §2.2
 - **미니창** (v2026-11-1601~, Windows): 돌고 있는 작업만 화면 구석에 띄우는 작은 창. 본창 📌 옆 버튼으로 켜고, 본창을 내렸을 때 새 작업이 오면 저절로 뜬다.
   시댄스 미니창과 같은 구석에 오면 겹치지 않게 쌓인다(`%APPDATA%\Freewill\mini-dock`). §2.4
-- **개인판** (2026-11-24~, Windows): 같은 소스로 만드는 두 번째 EXE `NanoBanana-Personal.exe`. **회사와 아무 관련 없다**(게이트웨이·팀·프로젝트·사용량·회사 키 확인 전부 없음) —
+- **개인판** (2026-11-24~, Windows): 같은 소스로 만드는 두 번째 EXE `NanoBanana-Personal.exe`. **회사와 아무 관련 없다**(게이트웨이·팀·프로젝트·사용량·회사 키 확인 전부 없음), 그러나 **할 수 있는 일은 회사판과 항상 같다**(규칙 28) —
   각자 자기 키를 앱의 '내 키' 에 넣어 쓴다(회사별 상태는 오른쪽 위 점). MCP·바깥 프로그램은 못 보낸다. 배포는 공개 저장소 `freewill-nanobanana-personal` 의 릴리스만. §2.5
   12/09~ '내 키' 맨 위 토글로 **아틀라스 클라우드 키 하나**로도 보낸다(`atlas.py`). **개인판 기능·규칙 정리: [개인판_안내.md](개인판_안내.md)**
 - **배포**: GitHub Release에 EXE 업로드 → 사용자는 **앱을 껐다 켜기만 하면 자동 설치** (클릭 불필요)
@@ -43,13 +44,16 @@
 ├── edition.py            # 회사판/개인판 판별 + 판마다 다른 이름(포트·제목·폴더·저장소…). 번들 안 EDITION 파일 하나가 정한다 (§2.5)
 ├── personal_keys.py      # 개인판 '내 키': 다듬기·무료 확인·DPAPI 금고 (회사판에선 안 쓰임)
 ├── atlas.py              # 개인판 아틀라스 클라우드: 모델 연결표·공개 목록/스키마 동기·옮기기·대조·접수/대기/받기 (Flask 모름, §2.5)
+├── vendors.py            # FLUX · Recraft · Ideogram · Muse (두 판 다): 모델 표·키 확인·요청 만들기·보내기·대기·받기 (Flask 모름, §6.1)
 ├── edition_personal/     # 개인판에만 번들: EDITION ("personal") + app.ico (개인판 아이콘, 바나나)
 ├── NanoBananaPersonal.spec  # 개인판 PyInstaller 설정 = NanoBanana.spec + edition_personal/
+├── gateway/register_keys.py # 새 네 회사 키 · 트래커 비밀번호를 게이트웨이에 등록 (사람이 실행). **이 PC 에만 있다 — 공개 저장소에 올리지 말 것**(시험 tests/t_register_keys.py 도)
 ├── gateway/worker.js       # Cloudflare Worker (키 배포·승인·사용량 집계·관리자 페이지). wrangler deploy
 ├── VERSION                 # 현재 버전 (커밋 대상, EXE에 번들됨)
 ├── NanoBanana.spec         # PyInstaller onefile 설정
 ├── static/app.js           # 프론트 로직 전부 (~5100줄)   static/style.css
 ├── static/nb_token.js      # 모든 페이지 맨 앞: 창 토큰 받기 (개인판은 주소 조각 #nbt= → 메모리+쿠키, §2.5)
+├── tests/t_vendors.py      # FLUX·Recraft·Ideogram·Muse: 가짜 서버로 (돈 0, 약 30초)   tests/t_gateway_credit.mjs  # 크레딧 집계 (node, 임시 DB)
 ├── tests/personal/         # 개인판 시험: run_all.py (소스, 돈 0) · exe_personal.py · exe_both.py (빌드한 EXE)
 ├── templates/index.html    # 메인 UI
 ├── templates/viewer.html   # 프리뷰 창 (자체 완결 — 뷰어 로직 전부 이 파일)
@@ -230,6 +234,7 @@ launcher  → 본창이 화면에 뜬 뒤(shown) 스레드에서 mini_window.sta
 **한눈에 보는 정리: [개인판_안내.md](개인판_안내.md)** — 개인판 기능을 바꾸면 그 문서도 같이 고칠 것.
 설계서 `docs/superpowers/specs/2026-11-23-nanobanana-personal-design.md` · 계획 `docs/superpowers/plans/2026-11-23-nanobanana-personal.md`.
 사용자: **"개인판은 회사랑 아무 관련이 없고 그냥 자기 키 넣어두면 쓸 수 있다는 거임.. 그거 이하 이상 없어"** (11/23).
+사용자: **"개인판도 회사판이랑 할 수 있는 건 같아야하지 항상"** (12/25) — 없는 건 회사 것(키 서버·승인·팀/프로젝트·사용량)·에이전트 길·맥뿐.
 ```
 판 정하기   frozen 이면 sys._MEIPASS\EDITION 이 정확히 "personal" 일 때만 개인판 — 환경변수는 무시(회사 PC 에서 섞이지 않게).
             소스 실행만 NANOBANANA_EDITION=personal (시험용). 분기는 edition.PERSONAL 하나
@@ -237,7 +242,7 @@ launcher  → 본창이 화면에 뜬 뒤(shown) 스레드에서 mini_window.sta
             프로젝트·출력·클립보드 폴더 · 미니 자리 nanobanana 1 / nanobanana-personal 1.5 · 저장소 · 교체 로그 · AppUserModelID — 전부 edition.py 상수
 회사 것 0   게이트웨이(키·승인·사용량·카탈로그·Vertex 토큰)·환경변수 키·~/.nanobanana 를 읽지도 부르지도 않는다. nb_gateway 는 DPAPI 도우미(vault_get/put)만.
             회사 키 막기도 없다 — 키 지문 앞 8글자로 게이트웨이에 묻는 길을 만들어 배포까지 했다가 위 결정으로 같은 날 뺐다(워커도 되돌림)
-내 키       왼쪽 위 '내 키 N/3' (열쇠 타일 + 개수, 키가 0개면 강조색 테두리). 회사마다의 상태는 버튼이 아니라 오른쪽 위 점이 실시간으로 보인다
+내 키       왼쪽 위 '내 키 N/7' (열쇠 타일 + 개수, 키가 0개면 강조색 테두리). 회사마다의 상태는 버튼이 아니라 오른쪽 위 점이 실시간으로 보인다
             (사용자 11/24 "우측 상단 색이 증명할 텐데"): `_personal_dots` — 키 없음 회색 · 확인됨 초록 · 확인 전 노랑(.dot.checking) · 거절됨 빨강
             (클라이언트만 있다고 초록이 아니다 — 생성 중 401 이면 바로 빨강). 점에 툴팁, 누르면 '내 키' 창. 회사판 점은 예전 그대로.
             업데이트는 EXE 만 바꾼다 — 키는 ~/.nanobanana-personal/personal_keys.vault(DPAPI, 고정 entropy). 이 이름들을 바꾸면 모두의 키가 사라진다(t_keys_status.py 가 고정).
@@ -246,6 +251,8 @@ launcher  → 본창이 화면에 뜬 뒤(shown) 스레드에서 mini_window.sta
             BytePlus 모델마다 size "1x1" 로 보내 400=씀 / 403·404=콘솔에서 활성화 필요 / 401=틀림
             → DPAPI 금고 personal_keys.vault (못 쓰면 저장 안 함, 평문 대체 없음). 화면엔 끝 네 글자만. 인터넷이 없으면 '확인 전' 으로 저장 → 다음에 켤 때 확인.
             저장·삭제·확인 결과 반영은 _personal_update 하나로 차례로(동시에 두 키를 저장하면 하나가 사라지던 것 11/23 재현·수정).
+            FLUX·Recraft·Ideogram·Muse 도 같은 창에서 받는다(12/25, vendors.check_key — 잔액·계정·dry_run·모델 목록으로 무료 확인). 아틀라스에 이 모델들이
+            없어서 연결 방식과 상관없이 그 회사 키로 보낸다: 아틀라스로 갈지는 _via_atlas(model) 하나로만 물을 것(_personal_route 만 보면 이 넷이 아틀라스로 간다)
             금고를 못 열면(로그인 직후) 뒤에서 다시 시도 — 켜기를 붙잡지 않는다. 생성 중 키가 거절되면 바로 '거절됨'
 키 없는 모델 메뉴에서 잠김(회색 + "키 필요"), 생성도 요청을 내보내기 전에 "OO 키가 없어요 — 왼쪽 위 '내 키' 에서 넣어 주세요"
 팀·프로젝트 없음: _billing_usable True · _billing_gate 통과 · /api/billing/* 404 · 탭 툴팁·탭 메뉴·Status 칸·새 탭 어디에도 안 나온다
@@ -258,7 +265,7 @@ launcher  → 본창이 화면에 뜬 뒤(shown) 스레드에서 mini_window.sta
 같이 켜기   포트·잠금·창·데이터 따로. 두 번째 실행은 edition.is_own_main_title 로 자기 본창만 찾는다. _MEI 청소는 규칙 31
 아틀라스    (2026-12-09, 설계 docs/superpowers/specs/2026-12-09-nanobanana-personal-atlas-design.md · 계획 …/plans/2026-12-09-nanobanana-personal-atlas.md)
             '내 키' 맨 위 연결 방식: 회사별 직통 키 / 아틀라스 클라우드 키 하나. 금고 기록의 route("direct"|"atlas", 없으면 direct) + keys.atlas.
-            토글은 앱 전체에 한 값, 쓰지 않는 쪽 줄은 흐리게(지우지 않음). 아틀라스 모드면 오른쪽 위 점은 Atlas 하나(_personal_dots["atlas"]).
+            토글은 앱 전체에 한 값, 쓰지 않는 쪽 줄은 흐리게(지우지 않음). 아틀라스 모드면 오른쪽 위 점은 Atlas 하나(_personal_dots["atlas"]) + 네 회사 점.
             우리 앱의 이미지 모델만 보낸다(atlas.MODELS 연결표, 레퍼런스 있으면 /edit). 열림·닫힘·받는 값은 키 없는 공개 목록
             GET api.atlascloud.ai/api/v1/models + 모델별 schema JSON 에서(켤 때·토글·30분마다·보내기 직전 10분 넘었으면, 사본 atlas_catalog.json).
             잠금 문구: 아틀라스 키 필요 · 아틀라스에 아직 없음(나노바나나 3) · 아틀라스 목록을 받지 못했어요 · 아틀라스 형식이 바뀌어 업데이트가 필요해요 · 아틀라스에서 지금 쓸 수 없어요
@@ -414,6 +421,8 @@ gen_worker:
     그게 프롬프트로 모델에 가고(돈) 그림마다 세 번 저장돼 프로젝트 파일이 GB 가 된다(2026-11-18, §2.2·§7). 숫자 칸은 `_safe_int`, 고르는 칸은 `allowed` 목록처럼 칸마다 맞는 검사를 쓸 것
 28. **판마다 다른 건 `edition.py` 상수에만, 분기는 `edition.PERSONAL` 하나로 — 회사판 동작은 그대로.** 코드에 "NanoBanana"·5656·`.nanobanana` 를 새로 박지 말 것.
     frozen 에서 판을 환경변수로 바꾸게 하지 말 것(회사 PC 에서 누가 켜면 회사 것과 섞인다)
+    **새 모델·새 설정은 두 판에 같이 넣고 같이 배포한다**(사용자 2026-12-25 "개인판도 회사판이랑 할 수 있는 건 같아야하지 항상"). 12/25 에 새 회사 넷을 회사판에만 넣었다가 고쳤다.
+    새 회사를 붙이면 `personal_keys.PROVIDERS`·'내 키' 줄(`_MYKEY_ROWS`)·무료 키 확인·점까지 한 벌이고, `tests/personal/t_vendor_models.py` 가 두 판의 모델 목록이 같은지 본다
 29. **개인판은 회사 것(게이트웨이 전부 · 환경변수 키 · `~/.nanobanana` · Vertex)을 읽지도 부르지도 않는다.** 사용자 결정 2026-11-23 "회사랑 아무 관련 없다" —
     회사 키 막기도 이 이유로 뺐다. 다시 넣지 말 것. `t_personal_app.py` 가 게이트웨이 요청 0 · nb_gateway 호출은 vault_get/put 만인지 본다
 30. **개인판 창 토큰을 HTML·로그·주소(조각 말고)에 두지 말 것, 새 창은 `_window_url` 로만 열 것, 토큰 없는 길을 늘리지 말 것**(지금 `/api/version`·`/api/back-to-main` 둘).
@@ -506,6 +515,10 @@ GitHub은 릴리스를 만드는 **즉시** `/releases/latest`에 새 태그를 
 | Google AI Studio | 동일 모델군 | `STUDIO_KEY` | `NANOBANANA_STUDIO_KEY` |
 | OpenAI | gpt-image-2 · gpt-image-2.5-sunburst / -flare · gpt-image-2.6-sunburst / -flare | `OPENAI_KEY` | `OPENAI_API_KEY` |
 | BytePlus | seedream-5-5(4K) / 5-0-pro / 5-0-flash / 4-5 | `ARK_KEY` | `ARK_API_KEY` |
+| Black Forest Labs | flux-3.1-image | `BFL_KEY` | 없음 |
+| Recraft | recraftv4_1 / _pro / _vector / _pro_vector | `RECRAFT_KEY` | 없음 |
+| Ideogram | ideogram-4-6 | `IDEOGRAM_KEY` | 없음 |
+| Meta | muse-image-2.0 | `META_KEY` | 없음 |
 
 - **키 교체(로테이션)**: 콘솔에서 새 키 발급 → `printf '%s' "$NEW" | env -u CLOUDFLARE_API_TOKEN npx wrangler secret put STUDIO_KEY`
   (값이 화면·히스토리에 남지 않게 stdin 으로. 클라우드플레어 대시보드 "변수 및 비밀" 에서 바꿔도 같다) →
@@ -546,8 +559,8 @@ GitHub은 릴리스를 만드는 **즉시** `/releases/latest`에 새 태그를 
   (`svg_no_refs`, 창에서도 거절 — 몰래 빼고 보내면 레퍼런스를 무시한 그림에 값을 치른다). 배경은 안 시켜도 투명으로 온다. 1024² 저·고화질 약 $0.15, max $0.37, 3840×2160 $0.23.
   화면: 갤러리는 GIF 첫 프레임·SVG 는 파일 자체 + 형식 배지, 뷰어는 `ImageDecoder` 로 재생(없는 브라우저는 첫 프레임). SVG 응답엔 `Content-Security-Policy: sandbox`
   (`<img>` 로는 스크립트가 안 돌지만 주소로 직접 열면 돈다). 레퍼런스·복사: GIF 는 첫 프레임, SVG 는 안내 후 거절
-- **모델 메뉴의 별표** (v2026-11-0502~): 회사별 그룹 + 회사마다 최고 모델 하나 `SOTA_MODELS`(app.js, 지금 `gemini-3-pro-image`·`gpt-image-2.6-sunburst`·`seedream-5-5-261028` — 시드림은 2026-11-10 에 5.0 Pro 에서 옮김. 나노바나나 3 은 별 없이 구글 3 Pro 바로 아래 — 사용자 12/09 "SOTA 는 아니고 3 Pro 아래").
-  표시는 `★` + 강조색 하나(`--accent`), 화면에 "SOTA" 글자는 쓰지 않는다 — 회사별 색과 글자는 사용자가 빼라고 했다, 회사는 그룹 이름이 말한다. 판단으로 고른 값이다 — 구글은 문서가 "premium choice" 라 한 Pro 로,
+- **모델 메뉴의 별표** (v2026-11-0502~): 회사별 그룹 + 회사마다 최고 모델 하나 `SOTA_MODELS`(app.js, 지금 `gemini-nano-banana-3`·`gpt-image-2.6-sunburst`·`seedream-5-5-261028`·`flux-3.1-image`·`recraftv4_1_pro`·`ideogram-4-6`·`muse-image-2.0` — 시드림은 2026-11-10 에 5.0 Pro 에서 옮김. 구글은 2026-12-25 에 3 Pro 에서 나노바나나 3 으로 옮기고 메뉴 맨 위로 — 사용자 "3로 옮겨줘". 12/09 엔 "SOTA 는 아니고 3 Pro 아래" 였다).
+  표시는 `★` + 강조색 하나(`--accent`), 화면에 "SOTA" 글자는 쓰지 않는다 — 회사별 색과 글자는 사용자가 빼라고 했다, 회사는 그룹 이름이 말한다. 판단으로 고른 값이다 — 구글은 사용자가 고른 나노바나나 3(구글 문서의 "premium choice" 는 3 Pro),
   2.1 은 "workhorse". 메뉴 순서는 `_MODEL_MENU_ORDER`(OpenAI·시드림은 최신·상위부터). **새 모델을 넣을 때 이 두 목록을 같이 볼 것**(+ 갤러리·미니창 이름표 `_MODEL_SHORT` — 빠지면 미니창엔 ID 에서 날짜를 뗀 이름이 나온다. 앱의 모델 표끼리 대조하는 시험: 스크래치 `t_models.py` A 부분) — `MODEL_SPECS[].refLimit`(커넥터가 보내기 전에 읽는다)도 `get_ref_limit` 과 같게 넣을 것
 - **모델 설정의 "모델별 시작 화질" 스위치** (2026-11-05~): 켜짐(기본) = 모델을 바꾸면 그 모델의 시작 화질(`default_res`, 없으면 최고)·Quality 시작값. 꺼짐(`model_prefs.keep_panel=true`) = Ratio·Count 처럼 패널 값 유지 —
   해상도·Quality·Complexity 모두. 그 모델에 없는 값은 가장 가까운 값으로(`_nearestByRank`, 같은 거리면 높은 쪽: 1K 가 없으면 2K, 1.5K → 2K, 4K → 2K) 옮기고 토스트로 알린다. Quality 를 같이 묶은 건 해상도만 고정하면 모델을 바꿀 때마다 max 로 올라가 값이 새기 때문.
@@ -600,6 +613,8 @@ GitHub은 릴리스를 만드는 **즉시** `/releases/latest`에 새 태그를 
   (API 기본은 medium). 가격표상 `gemini-2.5-flash-image` 는 2026-10-02 지원 중단 표기
 - **Nano Banana 3** = `gemini-nano-banana-3` (v2026-12-0901~, 문서 aistudio.google.com/docs/models/gemini-nano-banana-3 · 2026-12 · AI Studio 와 Vertex 둘 다 있음). 2.1 과 같은 비율 14개·레퍼런스 14장·생각 high 고정(API 기본은 medium).
   **해상도 1K/2K/4K/8K**(512 없음, `_GEMINI_IMAGE_SIZES`). 8K 가 맨 위지만 **4K 에서 시작**(사용자 12/09 — 8K 는 장당 $0.34, 실측 79초, 응답 PNG 119MB·저장 104MB): 창은 `MODEL_SPECS[].startResolution`(→ `startResolution()`, 모델 설정의 빈칸도 "기본 (4K)"), 에이전트는 `_agent_default_resolution` 이 4K. 4K 16:9 = 5440×3060, 8K 1:1 = 8192² (문서 표 그대로 나옴).
+  **기본 모델** (사용자 12/25, 그 전엔 3 Pro): 새 탭·새 프로젝트·Reset Setup 이 나노바나나 3 4K 로 시작한다 — app.py `DEFAULT_MODEL`·`_default_model()`, app.js `DEFAULT_MODEL`·`defaultModel()`(두 곳을 같이 고칠 것). 열려 있는 탭·저장된 프로젝트는 쓰던 모델 그대로. 구글 별표도 나노바나나 3 (사용자 12/25 "3로 옮겨줘").
+  3 Pro 엔 없던 8K·투명 배경이 기본 모델엔 있어서 Reset Setup·새 프로젝트가 직접 끈다(8K → 시작 화질, 투명 → 끔). 개인판 아틀라스 모드에선 아틀라스에 이 모델이 없거나 닫혔을 때만 3 Pro 로 시작하고(12/25 지금은 열려 있다), 빈 탭은 `_blankTabToOpenModel` 이 옮긴다. 은퇴 모델(`reve-create`)이 적힌 옛 파일은 여전히 3 Pro 로 연다
   **투명 배경**: `generationConfig.imageConfig.background` AUTO|TRANSPARENT|OPAQUE. 창의 "투명 배경" 칸(`openai_bg_transparent`)을 같이 쓴다 — 켜면 TRANSPARENT, 끄면 AUTO 를 명시(시드림 5.5 와 같은 규칙, `GEMINI_ALPHA_MODEL_IDS` ⊂ `BG_TRANSPARENT_MODEL_IDS`). 돌아온 그림의 알파로 `background` 를 적어 갤러리 체크무늬가 따라간다(`_gemini_background_of`). 실측 1K 투명 75%.
   **불투명 그림은 그냥 두면 JPEG 로 온다** → NB3 엔 늘 `generationConfig.responseFormat.image.mimeType = IMAGE_PNG`(`_GEMINI_PNG_MODEL_IDS`). `imageConfig.outputMimeType`·`imageOutputOptions`(SDK 에 있는 칸)는 AI Studio 가 "Cannot find field" 로 거절 — 쓰지 말 것. **google-genai 2.8 의 ImageConfig 엔 background 가 없고 모르는 칸을 막는다(extra='forbid')** → 두 칸은 `_gemini_extra_body` 가 `HttpOptions(extra_body=…)` 로 보내고, `img_cfg` 의 `background` 는 ImageConfig 에 넣기 전에 뺀다(`_GEMINI_WIRE_EXTRAS`). SDK 를 올려 칸이 생기면 이 길을 걷어낼 것. 생각 단계 그림(`thought`)은 결과로 집지 않는다.
   확인 방법(돈 0): `models/…:countTokens` 의 `generateContentRequest.generationConfig` 에 넣으면 칸 이름·값 이름을 검사한다(크기 같은 의미 검사는 안 함). **앱에 안 넣은 것**: 구글 이미지 검색 그라운딩(`tools.googleSearch.searchTypes.imageSearch` — 사용자 12/09 "이번엔 빼기". 넣게 되면 월 5,000회 무료 뒤 1,000회당 $14, 약관상 검색어 표시 의무), 레이어 분해·오브젝트 분리·업스케일(`imageConfig.task` UPSCALE)·SVG 레이어·마스크 편집·깊이/노멀 맵·영상 입력.
@@ -616,7 +631,48 @@ GitHub은 릴리스를 만드는 **즉시** `/releases/latest`에 새 태그를 
   독립 검토 11/26: 45MP 사진 10장 동시 재인코딩 +4.3GB). 맞추다 실패하면 '아무것도 안 보냄' 으로 실패(값이 나갔을 수 있음 아님). 바꾸면 로그에 'Seedream ref fitted …' 한 줄.
   **OpenAI 편집·제미나이 레퍼런스도 같은 종류의 검사가 없다**(무손실 PNG 그대로, OpenAI 는 파일당 50MB, 제미나이는 요청 전체 한도) — 아직 안 고침
 
+- **크레딧으로 청구하는 세 회사 — FLUX 3.1 · Recraft V4.1 · Ideogram 4.6** (2026-12-25 작성, **실제 업체 호출은 아직 한 번도 안 함** — 문서와 가짜 서버로만 확인)
+  - **두 판 다**: 회사판은 게이트웨이가 준 키, 개인판은 '내 키' 에 넣은 본인 키로 같은 코드가 보낸다(개인판은 사용량 행을 안 만든다). 모델의 사실(비율·해상도·품질·레퍼런스 수·커스텀 한도)은
+    `vendors.MODELS`(서버)와 `MODEL_SPECS`(화면) 두 곳 — `tests/t_vendors.py` 가 둘을 대조한다
+  - **키가 없으면 잠금**: 게이트웨이가 "" 를 주면 메뉴에 '— 키 준비 중'(개인판은 '키 필요', 아틀라스 방식이면 '직통 키 필요'). 시크릿을 넣으면 앱이 다음에 키를 받을 때 저절로 풀린다. 상단 점 4개(`/api/status` 의 `vendors`)
+  - **전용 설정은 한 묶음** `AppState.vendor_opts` — `grounding`(FLUX, 창의 Web Search) · `colors`·`background_color`·`style_match`(Recraft) · `magic_prompt`(Ideogram).
+    탭마다 따로, 모델에 없는 칸은 안 보내고(`used_opts`) 값은 탭에 남는다. 에이전트가 모델에 없는 칸을 보내면 거절(`agent_opts`)
+  - **색 고르는 창은 직접 만든 것**(app.js `_openColorPop`) — 브라우저 기본 색 창(`input type=color`)은 앱 디자인과 안 맞아 쓰지 않는다(사용자 12/25).
+    첫 선택이 색을 추가하고 그 뒤로는 같은 칸을 바꾼다. 끄는 동안은 화면만, 놓을 때 저장. 탭·모델이 바뀌거나 스크롤하면 닫힌다
+  - **원본 크기** = 해상도 메뉴의 `source`, 레퍼런스가 있을 때만(FLUX `match_first_image` 두 칸, Ideogram `size: source`). 레퍼런스를 다 빼면 시작 해상도로 돌아온다
+  - **레퍼런스의 뜻이 회사마다 다르다**: FLUX 10장·Ideogram 5장은 편집 대상, **Recraft 10장은 그림체만**(`style_reference_urls`, 짧은 변 256px 미만은 보내기 전에 거절).
+    Recraft 는 레퍼런스가 없을 때만 `zdr: true`(입력 미보관) — 같이 보내면 거절된다
+  - **Ideogram 크기표**(`_IDEO_SIZES`)는 32의 배수이면서 1024²·2048²·4096² 를 넘지 않는 값. 한 칸만 넘어도 다음 요금 구간이라 손으로 고치지 말 것
+  - **다시 보내기는 값이 안 나간 게 확실할 때만**: 429·접속 실패·키 교체·Ideogram 이 무료라고 한 실패. 답이 끊기면 다시 안 보내고 '접수됐을 수 있음'.
+    작업 번호는 `gen_settings.job_id` 에 남는다(FLUX·Ideogram)
+  - **동시 전송은 PC 당 4개**(`MAX_AT_ONCE`) — 한도는 회사 전체 몫(FLUX 24, Ideogram 40, Recraft 분당 100장)이고 약 70대가 같이 쓴다. 넘치면 429 → 5초부터 늘려 가며 8번까지
+  - **시작값은 2K** (FLUX quality, Ideogram medium). FLUX 4K 는 2K 의 4.7배 값이라 맨 위에서 시작하지 않는다
+  - 파일 접두어 `FX`·`RC`·`ID`, 배지 [F]·[C]·[I]. Recraft Vector 두 종은 받은 SVG 를 그대로 저장
+  - **FLUX·Muse 는 받은 PNG 를 그대로 저장한다** — 두 회사 약관이 파일 안의 출처 표시(C2PA 등)를 지우지 못하게 한다. PIL 로 다시 저장하면 사라진다. 그래서 이 두 회사 파일엔 앱이 넣는 프롬프트 글이 없다(설정은 프로젝트 파일에만)
+  - **아직 모르는 것**: FLUX 할인이 응답 `cost` 에 들어 있는지, FLUX 검수 거절이 청구되는지(지금은 '금액 미확인' 으로 남김), Web Search 추가 요금
+  - **비율은 회사 문서의 목록 전부**(12/25 다시 대조): FLUX 15종(7:5·5:7 포함), Recraft 14종(같은 모양을 `14:10`·`10:14` 로 적고 6:10 이 더 있다). `t_vendors.py` 가 목록을 못 박아 둔다.
+    프롬프트는 Recraft·Ideogram 1만 자까지(`PROMPT_MAX`, 넘으면 보내지 않음). FLUX 의 `No Card Generated` 는 문서에 설명이 없는 끝난 상태 — 실패로 읽는다(안 그러면 15분을 기다린다)
+  - **앱에 안 넣은 것**: Ideogram `very_low`(4K 가 안 됨)·`background: opaque`, 칠해서 고치기(mask)·상자로 자리 정하기(칠하는 화면 필요), Recraft 결과 도구(SVG 변환·배경 제거·확대), 시드 입력 칸, FLUX `safety_tolerance`(기본값 2 그대로)
+
+- **Muse Image 2 (Meta, `muse-image-2.0`)** (2026-12-25 작성, **실제 호출은 아직 한 번도 안 함**). 위 세 회사와 같은 틀(`vendors.py`)이고 다른 점만 적는다
+  - **값은 받은 장수 × $0.01**, 크기·레퍼런스와 무관. 크레딧이 없어 단가표는 `mode='image'`, 사용량 줄에 `credits` 칸을 안 넣는다
+  - 한 번에 끝나는 호출(접수·대기 없음). 레퍼런스가 있으면 `/v1/images/edits` 에 **JSON** 으로(파일 첨부 방식은 자료 미보관 계정에서 막힌다). 시드·투명 배경·품질 칸은 없다 — 모르는 칸을 보내면 400
+  - **크기**: 26만~460만 화소(한 변을 16의 배수로 올려 센다 = 규칙의 `grid`), 비율 1:4~4:1. 그 안이면 적은 픽셀 그대로 온다. 비율 메뉴는 정확한 비율로 맞춘 값(`muse_size`, 16:9 = 1280×720 · 2560×1440)
+  - **레퍼런스 부르기는 `@Image1`**(대소문자 구분). 없는 번호를 부르거나 '부른 횟수 + 안 부른 장수' 가 10 을 넘으면 400 이라, `_muse_prompt` 가 자리가 남을 때만 `@Image` 로 바꾸고 나머지는 `image 1` 로 쓴다
+  - **실패**: 4xx·검수 거절·500·그림 없는 200 은 청구 안 됨 → 기록 없음(500·빈 답은 한 번 더, 429·503 은 기다렸다가). 답이 끊기거나 504 면 다시 안 보내고 카드에 '접수됐을 수 있음', 기록은 없음. 받은 파일이 안 열리면 청구된 것이라 1장으로 남긴다
+  - **아직 모르는 것**: 문서가 '안 나온 그림은 청구 안 함' 을 1.0 에만 분명히 적었다(2.0 은 '받은 장수만큼'). 레퍼런스 추가 요금·프롬프트 길이 한도도 문서에 없다. 청구액은 콘솔 Usage 화면으로만 대조된다
+
 ### 6.1.1 사용량 기록 = 회사가 청구하는 그대로 (v2026-10-0701~)
+- **크레딧 방식** (2026-12-25 작성, 배포 전): 단가표 `mode='credit'` = `usage_events.credits` × `prices.per_credit`. 업체가 알려 준 차감액을 그대로 적는다 —
+  FLUX 접수 응답 `cost`(1 = $0.01), Recraft 응답 `credits`(1 = $0.001), Ideogram 무료 견적 `?dry_run=true` 의 `usd_micros` ÷ 10000(1 = $0.01, 조합마다 6시간 재사용).
+  **`credits` 가 NULL 이면 '모름'** — 관리자 화면에 '금액 미확인 N건' 으로 뜨고 합계에서 빠진다. 0(공짜)과 섞지 말 것.
+  **배포 순서: `gateway/prices4.sql` → 워커 → `gateway/prices_credit.sql` → 시크릿(`BFL_KEY`·`RECRAFT_KEY`·`IDEOGRAM_KEY`·`META_KEY`, 공개 트래커용 `TRACKER_KEY`. 사람이 입력) → 앱.** 워커가 SQL 보다 먼저 나가면 없는 칸 때문에
+  모든 모델의 사용량 기록이 실패하고(앱 spool 에는 남는다), 키가 워커보다 먼저 들어가면 `credits` 가 버려져 되살릴 수 없다. 앱은 먼저 나가도 된다 — 키가 없으면 새 모델이 잠겨 있다(2501 이 그 순서였다)
+- **키 등록은 `gateway/register_keys.py`** (사람이 실행, 이 PC 에만 있는 파일). 키 정리 파일에서 회사용 칸만 읽어 무료로 확인(잔액·견적)한 뒤 stdin 으로 wrangler 에 넘긴다. 값은 화면·명령줄·파일에 안 남는다.
+  `--check` 는 확인만, `--meta` 를 붙여야 Muse 도 등록, `--tracker-repo` 는 새 비밀번호를 만들어 게이트웨이(`TRACKER_KEY`)와 트래커 저장소(`APPGW_TRACKER_KEY`·`APPGW_URL`)에 같이 넣는다
+- **공개 트래커가 읽는 주소** `GET /tracker/usage?from=&to=` (2026-12-25 작성, 배포 전): 헤더 `X-Tracker-Key` = 시크릿 `TRACKER_KEY`(관리자 키와 다른 값, `/admin/*` 은 못 연다).
+  날짜(UTC)·회사·모델별 장수·금액·금액 모르는 건수만 나간다 — 누구나 보는 페이지로 가는 값이라 **팀·프로젝트·사람·PC·잔액을 넣지 말 것**.
+  `TRACKER_PROVIDERS` 는 bfl·recraft·ideogram·meta 만. 구글·OpenAI·시드림은 트래커가 청구서에서 직접 세므로 넣으면 두 번 잡힌다
 - 앱 `_extract_usage` 가 응답의 사용량을 모달리티별로 옮긴다: 입력 텍스트/이미지, 출력 **이미지**
   (`out_tokens`), 출력 **텍스트·생각**(`out_text_tokens`). Gemini 는 `candidates` 중 IMAGE 가 아닌 부분(Studio 에서
   100~450토큰)과 `thoughts_token_count`(장당 200~1,500)를 텍스트·생각 단가로 청구한다 — 이미지 단가의 1/4~1/20.

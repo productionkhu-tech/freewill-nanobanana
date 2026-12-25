@@ -90,7 +90,7 @@ check("mini window made, hidden", bool(mini) and not X.visible(mini))
 # is read - a window covered by the person's browser may not answer UI Automation (11/24)
 X.bring_front(main)
 ok, text = X.wait_text(main, "내 키")
-check("main window: my-keys button (token reached the page)", ok and "0/3" in text, text[:300])
+check("main window: my-keys button (token reached the page)", ok and "0/7" in text, text[:300])
 check("main window: personal banner", "개인판" in text)
 # Atlas switch (2026-12-09): a new install is direct - the three company dots, the Atlas dot hidden
 check("main window: direct by default (company dots, no Atlas dot)", "Seedream" in text and "OpenAI" in text

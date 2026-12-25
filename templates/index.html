@@ -23,6 +23,10 @@
       <span id="studioDot" class="dot"></span><span class="status-label">Studio</span>
       <span id="openaiDot" class="dot"></span><span class="status-label">OpenAI</span>
       <span id="seedreamDot" class="dot"></span><span class="status-label">Seedream</span>
+      <span class="vendor-dots"><span id="bflDot" class="dot"></span><span class="status-label">FLUX</span>
+      <span id="recraftDot" class="dot"></span><span class="status-label">Recraft</span>
+      <span id="ideogramDot" class="dot"></span><span class="status-label">Ideogram</span>
+      <span id="metaDot" class="dot"></span><span class="status-label">Muse</span></span>
     </div>
     <button id="topGenBtn" class="btn-accent" onclick="generate()">Generate</button>
     <button id="alwaysOnTopBtn" class="pin-btn" onclick="toggleAlwaysOnTop()" title="Always on top">&#128204;</button>
@@ -61,7 +65,7 @@
             <circle cx="7.5" cy="15.5" r="4.5"/><path d="M10.7 12.3 20 3M16 7l3 3M14 9l2 2"/></svg></span>
           <span class="mk-label">내 키</span>
         </span>
-        <span id="myKeysText" class="mk-count">0/3</span>
+        <span id="myKeysText" class="mk-count">0/7</span>
         <span class="bill-caret" aria-hidden="true"></span>
       </button>
 
@@ -72,7 +76,8 @@
       </div>
       <select id="modelSelect" onchange="onModelChange()">
         <option value="gemini-2.5-flash-image">gemini-2.5-flash-image</option>
-        <option value="gemini-3-pro-image" selected>gemini-3-pro-image</option>
+        <option value="gemini-nano-banana-3" selected>gemini-nano-banana-3</option>
+        <option value="gemini-3-pro-image">gemini-3-pro-image</option>
         <option value="gemini-3.1-flash-image">gemini-3.1-flash-image</option>
         <option value="gemini-3.1-flash-lite-image">gemini-3.1-flash-lite-image</option>
         <option value="seedream-5-5-261028">seedream-5-5</option>
@@ -142,6 +147,8 @@
             <option>4:3</option><option>4:5</option><option>5:4</option><option>9:16</option>
             <option selected>16:9</option><option>21:9</option>
           </select>
+          <!-- Resolution = 원본 크기 (FLUX · Ideogram): the first reference decides the ratio -->
+          <div id="aspectSourceNote" class="res-custom-note" style="display:none">레퍼런스와 같게</div>
         </div>
         <div id="resolutionWrap">
           <label class="field-label">Resolution</label>
@@ -173,6 +180,20 @@
             <option>low</option><option>medium</option><option selected>high</option>
           </select>
         </div>
+        <!-- FLUX only: may it look things up on the web before drawing -->
+        <div id="groundingWrap" style="display:none">
+          <label class="field-label" title="그리기 전에 웹에서 자료를 찾아보게 할지. auto: 필요하면 찾아봄 / force: 늘 찾아봄. 실제 장소·제품·최근 소식을 그릴 때 써요. 더 오래 걸릴 수 있어요">Web Search</label>
+          <select id="groundingSelect" onchange="setVendorOpt('grounding', this.value)">
+            <option value="off" selected>Off</option><option value="auto">Auto</option><option value="force">Force</option>
+          </select>
+        </div>
+        <!-- Recraft only, with references: how closely their style is followed -->
+        <div id="styleMatchWrap" style="display:none">
+          <label class="field-label" title="레퍼런스의 그림체를 얼마나 그대로 따를지. flexible: 분위기를 참고 / precise: 최대한 똑같이">Style Match</label>
+          <select id="styleMatchSelect" onchange="setVendorOpt('style_match', this.value)">
+            <option value="flexible" selected>Flexible</option><option value="precise">Precise</option>
+          </select>
+        </div>
         <!-- GPT Image 2.6 only: PNG, a looping GIF or an editable SVG -->
         <div id="formatWrap" style="display:none">
           <label class="field-label" title="결과 파일 형식. GIF: 반복 재생 애니메이션 / SVG: 크기를 키워도 깨지지 않는 벡터">Format</label>
@@ -195,9 +216,31 @@
       </div>
       <p class="hint" id="formatHint" style="display:none"></p>
 
-      <!-- GPT Image 2.5 / 2.6 and Seedream 5.5: ask the model for a cut-out (alpha PNG) -->
+      <!-- Recraft only: the colours to draw with, and the background's -->
+      <div id="colorsRow" class="colors-box" style="display:none">
+        <div class="colors-line" title="그림에 주로 쓸 색. 10개까지">
+          <span class="field-label">Colors</span>
+          <div id="colorChips" class="color-chips" role="group" aria-label="그림에 쓸 색"></div>
+        </div>
+        <div class="colors-line" title="배경색 하나">
+          <span class="field-label">Background</span>
+          <div id="bgColorChips" class="color-chips" role="group" aria-label="배경색"></div>
+        </div>
+      </div>
+
+      <!-- Ideogram only: let it rewrite the prompt before drawing -->
+      <div id="magicPromptRow" style="display:none">
+        <label class="bg-check">
+          <input type="checkbox" id="magicPromptChk" onchange="setVendorOpt('magic_prompt', this.checked)"> 프롬프트 자동 보강
+        </label>
+        <p class="hint" id="magicPromptHint" style="display:none">
+          적은 프롬프트를 Ideogram이 살을 붙여 다시 쓴 뒤 그려요. 적은 그대로 나와야 하면 꺼 두세요.
+        </p>
+      </div>
+
+      <!-- GPT Image 2.5 / 2.6, Nano Banana 3, Seedream 5.5, Ideogram: ask the model for a cut-out (alpha PNG) -->
       <div id="bgTransparentRow" style="display:none">
-        <label class="bg-check" title="GPT Image 2.5 / 2.6 · Seedream 5.5 — returns a cut-out as an alpha PNG">
+        <label class="bg-check" title="GPT Image 2.5 / 2.6 · Seedream 5.5 · Ideogram 4.6 — returns a cut-out as an alpha PNG">
           <input type="checkbox" id="bgTransparentChk" onchange="onBgTransparentChange(this.checked)"> Transparent background
         </label>
         <p class="hint" id="bgTransparentHint" style="display:none">

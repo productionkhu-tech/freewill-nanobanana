@@ -152,6 +152,19 @@ if (EDITION === "company") {
   applyEditionUI();
   R.atlasDotAfter = $("__apiStatus").children.some(c => c.id === "atlasDot");
   R.lock = _modelLock("gemini-nano-banana-3");
+  R.def = [DEFAULT_MODEL, defaultModel()];
+
+  // the default model: Reset Setup from an 8K / transparent NB3 panel, and from another model
+  show("gemini-nano-banana-3", "8K", "1:1");
+  $("bgTransparentChk").checked = true;
+  resetSetup();
+  R.reset_nb3 = { model: $("modelSelect").value, res: $("resolutionSelect").value, bg: $("bgTransparentChk").checked };
+  show("seedream-5-5-261028", "2K", "16:9");
+  resetSetup();
+  R.reset_sd = { model: $("modelSelect").value, res: $("resolutionSelect").value };
+  { const was = _modelPrefs.keep_panel; _modelPrefs.keep_panel = true;
+    show("gemini-nano-banana-3", "8K", "1:1"); resetSetup();
+    R.reset_keep = $("resolutionSelect").value; _modelPrefs.keep_panel = was; }
 } else {
   applyEditionUI();
   R.atlasDotMade = $("__apiStatus").children.some(c => c.id === "atlasDot");
@@ -159,7 +172,33 @@ if (EDITION === "company") {
   _atlas = ATLAS; _route = "direct";
   R.direct_same = Object.keys(MODEL_SPECS).every(m => getModelSpec(m) === MODEL_SPECS[m] && getModelSpec(m, "1K") === MODEL_SPECS[m]);
   R.direct_lock_nb3 = _modelLock("gemini-nano-banana-3");
-  _route = "atlas";
+  R.def_direct = defaultModel();
+
+  // the default model: Reset Setup from an 8K / transparent NB3 panel, and from another model
+  show("gemini-nano-banana-3", "8K", "1:1");
+  $("bgTransparentChk").checked = true;
+  resetSetup();
+  R.reset_nb3 = { model: $("modelSelect").value, res: $("resolutionSelect").value, bg: $("bgTransparentChk").checked };
+  show("seedream-5-5-261028", "2K", "16:9");
+  resetSetup();
+  R.reset_sd = { model: $("modelSelect").value, res: $("resolutionSelect").value };
+  { const was = _modelPrefs.keep_panel; _modelPrefs.keep_panel = true;
+    show("gemini-nano-banana-3", "8K", "1:1"); resetSetup();
+    R.reset_keep = $("resolutionSelect").value; _modelPrefs.keep_panel = was; }
+  // an empty tab on the default model moves to one Atlas has; a tab with something in it stays, locked
+  const onNb3 = () => { _route = "direct"; show("gemini-nano-banana-3", "4K", "16:9"); _route = "atlas"; };
+  const moved = () => { _blankTabToOpenModel(); return $("modelSelect").value; };
+  R.def_atlas = (_route = "atlas", defaultModel());
+  onNb3(); R.blank = moved();
+  onNb3(); $("fixedPrompt").value = "a cat"; R.blank_prompt = moved(); $("fixedPrompt").value = "";
+  onNb3(); allGalleryPaths = ["x.png"]; R.blank_gallery = moved(); allGalleryPaths = [];
+  onNb3(); refCount = 1; R.blank_ref = moved(); refCount = 0;
+  onNb3(); _localTabOps = 1; R.blank_switching = moved(); _localTabOps = 0;
+  onNb3(); resetSetup(); R.reset_atlas = $("modelSelect").value;
+  _route = "direct"; show("gemini-nano-banana-3", "4K", "16:9"); R.blank_direct = moved();
+  _route = "atlas"; _atlas = { ...ATLAS, models: { ...ATLAS.models, "gemini-nano-banana-3": { open: true } } };
+  R.def_atlas_opened = defaultModel();
+  _atlas = ATLAS; _routeWant = {};
   const g = getModelSpec("gpt-image-2.6-sunburst");
   R.gpt_res = g.resolutions;
   R.gpt_aspects_1K = getModelSpec("gpt-image-2.6-sunburst", "1K").aspects;
@@ -365,6 +404,20 @@ if o.get("error"):
     print("node:", o["error"])
 check("personal page makes the Atlas dot (hidden until Atlas mode)", o.get("atlasDotMade") is True, o.get("error", ""))
 check("direct mode: every spec is MODEL_SPECS itself", o.get("direct_same") is True)
+N3, P3 = "gemini-nano-banana-3", "gemini-3-pro-image"
+check("default model: NB3 in direct mode, 3 Pro while Atlas lacks NB3, NB3 once Atlas opens it",
+      [o.get(k) for k in ("def_direct", "def_atlas", "def_atlas_opened")] == [N3, P3, N3], o.get("error", ""))
+check("Reset Setup: NB3 at 4K, transparent off (8K and the box are not carried over)",
+      o.get("reset_nb3") == {"model": N3, "res": "4K", "bg": False}, o.get("reset_nb3"))
+check("Reset Setup with the panel kept: 8K is still not carried over, both editions",
+      o.get("reset_keep") == "4K" and node("company").get("reset_keep") == "4K", o.get("reset_keep"))
+check("Reset Setup from Seedream 2K: NB3, the 2K stays", o.get("reset_sd") == {"model": N3, "res": "2K"}, o.get("reset_sd"))
+check("Reset Setup in Atlas mode: 3 Pro", o.get("reset_atlas") == P3, o.get("reset_atlas"))
+check("switched to Atlas: an empty tab on NB3 moves to 3 Pro", o.get("blank") == P3, o.get("blank"))
+check("...a tab with a prompt / pictures / a reference, or mid tab switch, keeps NB3",
+      [o.get(k) for k in ("blank_prompt", "blank_gallery", "blank_ref", "blank_switching")] == [N3] * 4,
+      [o.get(k) for k in ("blank_prompt", "blank_gallery", "blank_ref", "blank_switching")])
+check("direct mode: nothing is moved", o.get("blank_direct") == N3, o.get("blank_direct"))
 check("direct mode: NB3 not locked for Atlas", o.get("direct_lock_nb3") == "", o.get("direct_lock_nb3"))
 check("atlas: GPT 2.6 resolutions 1K/2K/4K, 1K has no 16:9", o.get("gpt_res") == ["1K", "2K", "4K"]
       and "16:9" not in (o.get("gpt_aspects_1K") or ["16:9"]), (o.get("gpt_res"), o.get("gpt_aspects_1K")))
@@ -443,6 +496,9 @@ check("a tab is fitted by its own references (no wrong toast from the previous t
 c = node("company")
 if c.get("error"):
     print("node:", c["error"])
+check("company page: the default is NB3 whatever the Atlas values, Reset Setup drops 8K and transparent",
+      c.get("def") == [N3, N3] and c.get("reset_nb3") == {"model": N3, "res": "4K", "bg": False}
+      and c.get("reset_sd") == {"model": N3, "res": "2K"}, (c.get("def"), c.get("reset_nb3"), c.get("reset_sd")))
 check("company page: specs are MODEL_SPECS even with Atlas values set", c.get("same") is True, c.get("error", ""))
 check("company page: 1K 16:9 GIF shown as is", c.get("shown") == {"res": "1K", "aspect": "16:9", "fmt": "gif"}, c.get("shown"))
 check("company page: no Atlas dot, no Atlas lock", c.get("atlasDotAfter") is False and c.get("lock") == "", (c.get("atlasDotAfter"), c.get("lock")))

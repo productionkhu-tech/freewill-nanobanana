@@ -33,6 +33,7 @@ from google.genai import types
 
 import nb_gateway as _nbgw
 import edition as _ed   # company app or personal edition - every per-edition name lives there
+import vendors as _vend # FLUX, Recraft, Ideogram, Muse: what each takes, building a request, sending it (company edition)
 
 try:
     from openai import OpenAI as _OpenAI
@@ -110,18 +111,29 @@ def openai_qualities(model):
     return GPT25_QUALITIES if model in GPT_LADDER_MODEL_IDS else GPT2_QUALITIES
 
 
-_QUALITY_TOKENS = {"low", "medium", "high", "xhigh", "max", "auto"}
+_QUALITY_TOKENS = {"low", "medium", "high", "xhigh", "max", "auto", "fast", "quality"}
+# FLUX / Recraft / Ideogram / Muse. Both editions (user 2026-12-25: the personal edition can always do what the company
+# one can); there the person's own keys are used.
+VENDOR_MODEL_IDS = _vend.MODEL_IDS
+# Models with a Quality setting. FLUX's fast | quality lives in the same box.
+QUALITY_MODEL_IDS = OPENAI_MODEL_IDS + tuple(m for m in VENDOR_MODEL_IDS if _vend.MODELS[m]["qualities"])
+
+
+def quality_levels(model):
+    return _vend.MODELS[model]["qualities"] if model in VENDOR_MODEL_IDS else openai_qualities(model)
 
 
 def openai_start_quality(model, prefs=None):
     """Quality 를 고른 적 없는 탭이 이 모델에서 시작할 값 — 모델 설정의 값, 없으면 그 모델의 맨 위.
     static/app.js 의 preferredQuality 와 같은 규칙이다(MODEL_SPECS 의 defaultQuality)."""
-    levels = openai_qualities(model)
+    levels = quality_levels(model)
     # 모델 설정의 스위치를 끄면 이 칸도 쉰다 — 화면에서 함께 꺼져 있다.
     if prefs and not prefs.get("keep_panel"):
         pref = (prefs.get("default_quality") or {}).get(_normalize_model_name(model))
         if pref in levels:
             return pref
+    if model in VENDOR_MODEL_IDS:
+        return _vend.MODELS[model].get("start_quality", "")
     return "max" if "max" in levels else "high"
 
 
@@ -180,6 +192,8 @@ def openai_clamp_quality(model, quality):
     on a model switch, but the server is what the API sees."""
     allowed = openai_qualities(model)
     q = (quality or "").strip()
+    if q in ("fast", "quality"):        # picked on FLUX, "keep the panel" on: the window shows the nearest level
+        q = "low" if q == "fast" else ("max" if "max" in allowed else "high")
     return q if q in allowed else "high"
 
 
@@ -387,7 +401,8 @@ SEEDREAM_MODEL_IDS = ("seedream-5-5-261028", "seedream-5-0-pro-260628", "seedrea
 # image-to-image alike. 5.0 pro only takes it for one alpha PNG in, so it is left out there.
 SEEDREAM_ALPHA_MODEL_IDS = ("seedream-5-5-261028",)
 # Every model the "Transparent background" box applies to (the setting keeps its old name).
-BG_TRANSPARENT_MODEL_IDS = GPT_LADDER_MODEL_IDS + SEEDREAM_ALPHA_MODEL_IDS + GEMINI_ALPHA_MODEL_IDS
+BG_TRANSPARENT_MODEL_IDS = (GPT_LADDER_MODEL_IDS + SEEDREAM_ALPHA_MODEL_IDS + GEMINI_ALPHA_MODEL_IDS
+                            + tuple(m for m in VENDOR_MODEL_IDS if m in _vend.ALPHA_MODEL_IDS))
 # output_format: 5.0 pro/flash accept png/jpeg; 4-5 is jpeg-only (param unsupported -> omit)
 _SEEDREAM_OUTPUT_FORMAT = {
     "seedream-5-5-261028": "png",
@@ -542,6 +557,14 @@ _seedream_fit_lock = threading.Lock()      # one big re-encode at a time in the 
 _seedream_fit_runs = 0                     # slow-path count, for the tests
 
 
+# FLUX / Recraft / Ideogram / Muse references: (base64 length per picture, pixels, longest side). Documented: FLUX 20 MB
+# each; Recraft 20 MB, 16 MP, 4096 px, 64 MB in all; Ideogram 25 MB each; Muse 50 MB each. All of a request's together stay under 60 MiB.
+VENDOR_REF_LIMITS = {"bfl": (20 * 2**20, None, None), "recraft": (20 * 2**20, 16_000_000, 4096),
+                     "ideogram": (25 * 2**20, None, None), "meta": (50_000_000, None, None)}
+VENDOR_REFS_B64_TOTAL = 60 * 2**20
+VENDOR_BUSY_TRIES = 8           # 429 = not taken: wait and send again (5 s, 10 s ... 60 s)
+
+
 def _b64_len(n):
     return 4 * ((n + 2) // 3)
 
@@ -551,17 +574,20 @@ def _seedream_ref_url(png_bytes, log=None):
     return _fit_ref_data_url(png_bytes, SEEDREAM_REF_MAX_B64, SEEDREAM_REF_MAX_PX, log, "Seedream")
 
 
-def _fit_ref_data_url(png_bytes, max_b64, max_px=None, log=None, label="Seedream"):
+def _fit_ref_data_url(png_bytes, max_b64, max_px=None, log=None, label="Seedream", max_side=None):
     """The data URL for one reference. Within the limits it is the PNG exactly as before; over them the
     picture is made to fit: too many pixels -> scaled down (PNG when that is enough - lines and text stay
     clean); still too big -> an opaque picture goes JPEG quality 95 at full size if that fits, a transparent
     one stays PNG (rule 12); then scaled down step by step until it fits. The colour profile goes along.
-    max_b64: the base64 text's length limit; max_px: w*h limit or None. Shared by Seedream and Atlas."""
+    max_b64: the base64 text's length limit; max_px: w*h limit or None; max_side: longest side or None (Recraft).
+    Shared by Seedream, Atlas and vendors.py's three."""
     global _seedream_fit_runs
     import hashlib
     lim_b64, lim_px = int(max_b64), int(max_px or 10 ** 12)
     with Image.open(io.BytesIO(png_bytes)) as probe:
         w, h = probe.size
+    if max_side and max(w, h) > max_side:      # said as pixels, so everything below stays one rule
+        lim_px = min(lim_px, int(w * h * (max_side / float(max(w, h))) ** 2))
     small_file = _b64_len(len(png_bytes)) <= lim_b64
     if small_file and w * h <= lim_px:
         return "data:image/png;base64," + base64.b64encode(png_bytes).decode("ascii")
@@ -820,7 +846,7 @@ class _ImageAttempts:
 def _result_charge(result):
     """실패·취소로 끝난 한 장에 값이 나갔나: "yes" | "unknown"(답을 못 받았거나 사용량 없는 200) | None."""
     u = result.get("usage")
-    if u and any(u.get(k) for k in _USAGE_TOKEN_KEYS + ("images",)):
+    if u and any(u.get(k) for k in _USAGE_TOKEN_KEYS + ("images", "credits")):
         return "yes"
     return "unknown" if (u is not None or result.get("maybe_billed")) else None
 
@@ -828,7 +854,7 @@ def _result_charge(result):
 def _model_file_prefix(model):
     """Default-naming filename prefix reflecting which model made the image:
     GP2 (gpt-image-2), GP25 (GPT Image 2.5), GP26 (GPT Image 2.6),
-    SD (BytePlus Seedream), nano (Gemini / Nano Banana)."""
+    SD (BytePlus Seedream), FX (FLUX), RC (Recraft), ID (Ideogram), MU (Muse), nano (Gemini / Nano Banana)."""
     if model in GPT26_MODEL_IDS:
         return "GP26"
     if model in GPT25_MODEL_IDS:
@@ -837,6 +863,8 @@ def _model_file_prefix(model):
         return "GP2"
     if model in SEEDREAM_MODEL_IDS:
         return "SD"
+    if model in VENDOR_MODEL_IDS:
+        return {"bfl": "FX", "recraft": "RC", "ideogram": "ID", "meta": "MU"}[_vend.vendor_of(model)]
     return "nano"
 
 def _gpt2_custom_size(w, h):
@@ -901,7 +929,7 @@ def _normalize_model_name(m):
     return _MODEL_RENAMES.get(m, m)
 
 # Models whose PROVIDER shut down (not a rename — the service is gone). A saved
-# project/setup/settings string naming one falls back to the default model so
+# project/setup/settings string naming one falls back to 3 Pro so
 # it loads and generates on a live provider. Deliberately NOT merged into
 # _MODEL_RENAMES: that map also normalizes model-prefs KEYS, where folding a
 # retired id into gemini-3-pro-image would turn "I hid Reve" into "hide the
@@ -911,6 +939,16 @@ def _normalize_model_name(m):
 _RETIRED_MODEL_FALLBACK = {
     "reve-create": "gemini-3-pro-image",   # Reve API service ended 2026-09
 }
+# What a new tab, New project and Reset Setup start on (user 2026-12-25). app.js DEFAULT_MODEL / defaultModel()
+# say the same. Saved projects and open tabs keep their own model.
+DEFAULT_MODEL = "gemini-nano-banana-3"
+def _default_model():
+    """DEFAULT_MODEL - or 3 Pro while the personal edition sends through Atlas and Atlas does not have it.
+    Reads without the locks: a tab is made under projects_lock, and holders of those locks log (projects_lock)."""
+    if _ed.PERSONAL and _pk.route_of(_personal["rec"]) == "atlas" \
+            and not _atlas_mod.model_state(_atlas["cat"], DEFAULT_MODEL)["open"]:
+        return "gemini-3-pro-image"
+    return DEFAULT_MODEL
 def _live_model_name(m):
     """_normalize_model_name + retired-provider fallback. Use at every point
     that SETS state.model from an externally-sourced string."""
@@ -941,7 +979,7 @@ _ALL_MODEL_IDS = (
     "gpt-image-2.5-flare",
     "gpt-image-2.6-sunburst",
     "gpt-image-2.6-flare",
-)
+) + VENDOR_MODEL_IDS            # their specs: vendors.MODELS
 _RES_TOKENS = {"512px", "1K", "1.5K", "2K", "4K", "8K", "auto"}
 
 
@@ -1115,6 +1153,12 @@ class _Shared:
         self.openai_rate_limiter = RateLimiter(interval=1.5)
         # Seedream (BytePlus) allows 500 RPM; a light interval keeps us safe.
         self.seedream_rate_limiter = RateLimiter(interval=0.3)
+        # FLUX / Recraft / Ideogram / Muse: no client objects, just the key. The slots cap this PC's share of a limit the
+        # whole company shares; Recraft also takes at most 5 requests a second.
+        self.vendor_keys = {v: "" for v in _vend.VENDORS}
+        self.vendor_rejected = {v: False for v in _vend.VENDORS}    # the company turned the current key down
+        self.vendor_slots = {v: threading.BoundedSemaphore(_vend.MAX_AT_ONCE) for v in _vend.VENDORS}
+        self.vendor_rate_limiter = {v: RateLimiter(interval=0.3) for v in _vend.VENDORS}
 
         # API status
         self.vertex_status = "disconnected"
@@ -1519,7 +1563,7 @@ class AppState:
         self.gallery_columns = 2
 
         # Settings
-        self.model = "gemini-3-pro-image"
+        self.model = _default_model()
         self.aspect = "16:9"
         self.resolution = "4K"
         self.count = 1
@@ -1543,6 +1587,8 @@ class AppState:
         self.openai_bg_transparent = False
         # GPT Image 2.6 전용 — 렌더링 전에 얼마나 계획할지. 저장 방식은 위와 같다.
         self.complexity = "high"
+        # FLUX · Recraft · Ideogram 전용 설정 한 묶음 (vendors.default_opts). 저장 방식은 위와 같다.
+        self.vendor_opts = _vend.default_opts()
         # GPT Image 2.6 전용 — 결과 파일 형식과 GIF 설정. 저장 방식은 위와 같다.
         self.output_format = "png"
         # 개인판 아틀라스 모드: 아틀라스가 받지 않아 화면이 다른 값을 보일 때 사람이 고른 원래 값
@@ -1786,6 +1832,8 @@ class AppState:
             return "Seedream"   # was reported as "Studio" in the batch-start log
         if provider == "atlas":
             return "Atlas"      # personal edition, one Atlas Cloud key
+        if provider in _vend.LABEL:
+            return _vend.LABEL[provider]
         return "Vertex" if provider == "vertex" else "Studio"
 
     def build_provider_order(self, preferred_provider=None):
@@ -1969,6 +2017,8 @@ class AppState:
         if m in SEEDREAM_MODEL_IDS:
             # 5.0 pro / flash: up to 10 reference images; 4.5: 14.
             return 14 if m == "seedream-4-5-251128" else 10
+        if m in VENDOR_MODEL_IDS:
+            return _vend.MODELS[m]["refs"]
         return 3 if m == "gemini-2.5-flash-image" else 14
 
     def _filled_ref_count(self):
@@ -2645,6 +2695,7 @@ class AppState:
                 "custom_h": self.custom_h,
                 "openai_bg_transparent": self.openai_bg_transparent,
                 "complexity": self.complexity,
+                "vendor_opts": dict(self.vendor_opts),
                 "output_format": self.output_format,
                 **({"route_want": dict(self.route_want)} if self.route_want else {}),
                 "gif_size": self.gif_size,
@@ -2752,13 +2803,14 @@ class AppState:
         self.quality = str(ui.get("quality") or "")
         # 이전 버전 파일의 제미나이·시드림 탭은 고른 적 없는 값(옛 기본 high, 다른 탭에서 넘어온 값)을
         # 저장해 두었다. 고른 값으로 읽으면 스위치를 끈 사람이 GPT 로 갈 때 시작값 대신 그 값이 된다.
-        if "quality_chosen" not in ui and self.model not in OPENAI_MODEL_IDS:
+        if "quality_chosen" not in ui and self.model not in QUALITY_MODEL_IDS:
             self.quality = ""
         self.custom_w = _safe_int(ui.get("custom_w"), self.custom_w, lo=16, hi=99999)
         self.custom_h = _safe_int(ui.get("custom_h"), self.custom_h, lo=16, hi=99999)
         self.openai_bg_transparent = bool(ui.get("openai_bg_transparent", False))
         self.route_want = _clean_route_want(ui.get("route_want"))
         self.complexity = ui.get("complexity", "high")
+        self.vendor_opts = _vend.clean_opts(ui.get("vendor_opts"))
         self.output_format = ui.get("output_format") if ui.get("output_format") in GPT26_FORMATS else "png"
         self.gif_size, self.gif_frames, self.gif_frame_ms = gif_clamp(
             ui.get("gif_size"), ui.get("gif_frames"), ui.get("gif_frame_ms"))
@@ -3330,6 +3382,168 @@ class AppState:
             return out
         return fail("아틀라스에서 계속 실패했어요 (실패한 작업은 환불돼요)")
 
+    # --- FLUX / Recraft / Ideogram / Muse (company edition, vendors.py) ---
+    def _generate_one_image_vendor(self, job, prompt, ref_payloads, model, img_cfg):
+        """One picture from one of these companies. Sent again only when the request was certainly not taken
+        (429, no connection), the key was replaced, or a failed job is free - never when it may have been paid for. What was charged rides out in usage["credits"], on a failure or a Stop too; None = charged or
+        maybe charged, and the company did not say how much. Muse is billed per picture: no credits in its rows."""
+        idx, seed = job["index"], job["seed"]
+        vendor = img_cfg["vendor"]
+        label = _vend.LABEL[vendor]
+        start = time.time()
+        payloads = [b for b in (ref_payloads or []) if b]
+
+        def end(status, **extra):
+            return dict({"status": status, "index": idx, "seed": seed, "elapsed": time.time() - start,
+                         "api_used": vendor}, **extra)
+
+        def fail(msg, **extra):
+            return end("failed", error=msg, **extra)
+
+        def usage(credits, images=0, out_px=0):
+            u = {"in_text_tokens": 0, "in_image_tokens": 0, "out_tokens": 0, "out_text_tokens": 0,
+                 "images": images, "out_px": out_px, "ref_images": len(payloads)}
+            # Muse: a picture that was returned is billed even when we could not use it, so it stays 1 (as Seedream).
+            u.update({"images": 1} if vendor == "meta" else {"credits": credits})
+            return u
+
+        self.log(f"[{idx+1}/{job['total']}] Queued on {label} ({model}, size {img_cfg.get('size')})")
+        text = _vend.prompt_for(vendor, prompt, _ref_slots(ref_payloads))
+        most = _vend.PROMPT_MAX.get(vendor)
+        if most and len(text) > most:
+            return fail("%s 프롬프트를 %d자까지 받아요 (지금 %d자) - 아무것도 보내지 않았어요"
+                        % (_vend._josa(label, "은는"), most, len(text)))
+        urls = []
+        if payloads:
+            each, px, side = VENDOR_REF_LIMITS[vendor]
+            cap = min(int(each * 0.97), VENDOR_REFS_B64_TOTAL // len(payloads))
+            try:
+                urls = [_fit_ref_data_url(b, cap, px, self.log, label, side) for b in payloads]
+            except Exception as e:
+                return fail("레퍼런스를 준비하지 못했어요 (%s) - 아무것도 보내지 않았어요" % type(e).__name__)
+        body = dict(img_cfg["body"], prompt=text)
+        if vendor == "bfl" and urls:
+            body["images"] = urls
+        elif vendor == "recraft":
+            body["random_seed"] = seed
+            if urls:
+                body["style_reference_urls"] = urls
+        elif vendor == "ideogram":
+            body["seed"] = seed
+        elif vendor == "meta" and urls:
+            body["images"] = [{"image_url": u} for u in urls]
+
+        slot = shared.vendor_slots[vendor]
+        while not slot.acquire(timeout=0.2):
+            if self.cancel_flag:
+                return end("cancelled")
+        try:
+            return self._vendor_attempts(vendor, label, model, img_cfg, body, urls, idx, end, fail, usage)
+        finally:
+            slot.release()
+
+    def _vendor_attempts(self, vendor, label, model, img_cfg, body, urls, idx, end, fail, usage):
+        stop = lambda: self.cancel_flag
+        delay, busy_left, failed_left = 5.0, VENDOR_BUSY_TRIES, 1
+        while True:
+            if stop() or not shared.vendor_rate_limiter[vendor].acquire(should_cancel=stop):
+                return end("cancelled")
+            keys_before, key = _keys_rt["ids"], shared.vendor_keys[vendor]
+            if not key:
+                return fail(_no_client_error(label))
+            jid, credits, taken = "", None, False
+            try:
+                self.log(f"[{idx+1}] {label} requesting...")
+                if vendor == "recraft":
+                    data, credits = _vend.recraft_generate(key, body)
+                    taken = True
+                elif vendor == "meta":
+                    data = _vend.meta_generate(key, body)
+                    taken = True
+                elif vendor == "bfl":
+                    jid, ask, credits = _vend.bfl_submit(key, body)
+                    taken = True
+                    self.log(f"[{idx+1}] {label} job {jid}")
+                    data = _vend.download(_vend.bfl_wait(key, ask, jid, stop))
+                else:
+                    jid = _vend.ideogram_submit(key, body, urls)
+                    taken = True
+                    self.log(f"[{idx+1}] {label} job {jid}")
+                    credits = _vend.ideogram_quote(key, img_cfg, bool(urls))
+                    link, charged = _vend.ideogram_wait(key, jid, stop)
+                    credits = charged if charged is not None else credits
+                    data = _vend.download(link)
+            except _vend.VendorError as e:
+                self.log(f"[{idx+1}] {label} {e.kind}: {ascii(str(e))[:300]}")
+                if e.credits is not None:
+                    credits = e.credits
+                if e.kind == "retry" and busy_left > 0:
+                    busy_left -= 1
+                    if not self.sleep_with_cancel(delay + random.uniform(0, delay)):
+                        return end("cancelled")
+                    delay = min(delay * 2, 60.0)
+                    continue
+                if e.kind == "failed" and e.billed == "no" and failed_left > 0:
+                    failed_left -= 1
+                    if not self.sleep_with_cancel(3):
+                        return end("cancelled")
+                    continue
+                if e.kind == "auth" and not taken:
+                    if _keys_changed_since(keys_before, label):
+                        continue
+                    shared.vendor_rejected[vendor] = True
+                # Moderated by FLUX: the docs do not say whether it is charged, so the number is left open (None).
+                money = {} if e.billed == "no" else {"usage": usage(credits if e.billed == "yes" else None),
+                                                     "maybe_billed": True}
+                if vendor == "meta" and e.billed == "unknown":
+                    money.pop("usage")          # no answer: said on the card, not counted as a picture (as GPT, Seedream)
+                if e.kind == "cancelled":
+                    return end("cancelled", job_id=jid, **money)
+                return fail(self._vendor_words(label, e, jid), job_id=jid, **money)
+            except Exception as e:
+                self.log(f"[{idx+1}] {label} error: {type(e).__name__}: {ascii(str(e))[:200]}")
+                return fail("%s 요청이 실패했어요 (%s)" % (label, type(e).__name__),
+                            **({"usage": usage(credits), "maybe_billed": True} if taken else {}))
+            shared.vendor_rejected[vendor] = False
+            self.log(f"[{idx+1}] {label} OK")
+            if img_cfg.get("output_format") == "svg":
+                if b"<svg" not in data[:4096]:
+                    return fail("%s SVG가 아닌 파일을 줬어요 - 값은 나갔어요" % _vend.subject(label), usage=usage(credits))
+                return end("success", image=None, raw=data, ext="svg", usage=usage(credits, 1), job_id=jid)
+            try:
+                pil = Image.open(io.BytesIO(data))
+                is_png = pil.format == "PNG"
+                pil = _to_display_image(pil)
+            except Exception:
+                return fail("%s 결과를 그림으로 읽지 못했어요 - 값은 나갔어요" % label, usage=usage(credits), job_id=jid)
+            out = end("success", image=pil, job_id=jid, usage=usage(credits, 1, pil.size[0] * pil.size[1]))
+            if vendor in ("bfl", "meta") and is_png:
+                out["raw"] = data           # their terms: the origin mark inside the file must stay, so it is saved as it came
+            if img_cfg.get("background"):
+                alpha = pil.mode in ("RGBA", "LA") and pil.getchannel("A").getextrema()[0] < 255
+                out["background"] = "transparent" if alpha else "opaque"
+            return out
+
+    @staticmethod
+    def _vendor_words(label, e, jid):
+        job = " (작업 %s)" % jid if jid else ""
+        if e.kind == "auth":
+            return "%s 키가 거절됐어요 - %s (%s)" % (label, "내 키에서 다시 넣어 주세요" if _ed.PERSONAL else "관리자에게 알려 주세요", e)
+        if e.kind == "balance":
+            return "%s 잔액이 부족하거나 한도에 닿았어요 - %s (%s)" % (
+                label, "그 회사 홈페이지에서 확인해 주세요" if _ed.PERSONAL else "관리자에게 알려 주세요", e)
+        if e.kind == "moderated":
+            return "%s 검수에서 거절됐어요%s (%s)" % (label, " - 값은 나갔어요" if e.billed == "yes" else "", e)
+        if e.kind == "refused":
+            return "%s 요청을 받지 않았어요 - 값은 나가지 않았어요 (%s)" % (_vend.subject(label), e)
+        if e.kind == "retry":
+            return "%s 계속 붐벼요 - 값은 나가지 않았어요. 잠시 뒤 다시 보내 주세요 (%s)" % (_vend.subject(label), e)
+        if e.kind == "no_answer":
+            return "%s 답하지 않았어요 - 접수됐을 수 있어 다시 보내지 않았어요 (%s)" % (_vend.subject(label), e)
+        if e.kind == "lost":
+            return "%s 결과를 받지 못했어요 - 값은 나갔어요%s (%s)" % (label, job, e)
+        return "%s 생성이 실패했어요%s%s (%s)" % (label, " - 값이 나갔을 수 있어요" if e.billed != "no" else "", job, e)
+
     def _atlas_failure(self, e, fail, pid=None):
         kind = e.kind
         if pid and kind not in ("failed", "moderation", "lost_result"):
@@ -3366,6 +3580,8 @@ class AppState:
             return self._generate_one_image_openai(job, prompt, ref_payloads, model, img_cfg)
         if model in SEEDREAM_MODEL_IDS:
             return self._generate_one_image_seedream(job, prompt, ref_payloads, model, img_cfg)
+        if model in VENDOR_MODEL_IDS:
+            return self._generate_one_image_vendor(job, prompt, ref_payloads, model, img_cfg)
         idx = job["index"]
         total = job["total"]
         seed = job["seed"]
@@ -3534,6 +3750,9 @@ class AppState:
                 "elapsed_ms": int(round((elapsed or 0) * 1000)),
                 "app_version": _read_version(),
             }
+            if "credits" in u:
+                # FLUX · Recraft · Ideogram: 업체가 말한 차감 크레딧. None = 말해 주지 않음(관리자 화면 '금액 미확인').
+                ev["credits"] = u["credits"]
             _nbgw.spool_usage(_user_data_dir(), ev)
         except Exception:
             pass
@@ -3803,6 +4022,7 @@ class AppState:
                             "quality": job.get("quality", "high"),
                             "openai_bg_transparent": bool(job.get("openai_bg_transparent")),
                             "complexity": job.get("complexity", ""),
+                            **({"vendor_opts": dict(job["vendor_opts"])} if job.get("vendor_opts") else {}),
                             "custom_w": job.get("custom_w"), "custom_h": job.get("custom_h"),
                             "count": saved_count, "output_dir": job["output_dir"],
                             "naming": naming,
@@ -3817,6 +4037,8 @@ class AppState:
                         # can come back cut out, and the grid should show that.
                         if result.get("background"):
                             gen_settings["background_returned"] = str(result["background"])
+                        if result.get("job_id"):
+                            gen_settings["job_id"] = result["job_id"]      # FLUX / Ideogram: finds it at the company
                         if result.get("api_used") == "atlas":
                             # Which Atlas model and job made it (the job id finds it in Atlas's console).
                             _cfg_a = job.get("img_cfg") or {}
@@ -3835,6 +4057,8 @@ class AppState:
                         elif aspect == "custom" and "x" in str(_cfg.get("size", "")):
                             # Custom ignores 1K/2K/4K: a 2880x2880 card used to read "1K".
                             card_res = str(_cfg["size"]).replace("x", "×")
+                        elif resolution == _vend.SOURCE and pil is not None:
+                            card_aspect, card_res = "", "%d×%d" % pil.size
                         elif _cfg.get("size") == "auto":
                             # GPT 의 auto + 레퍼런스 없음: 크기를 OpenAI 가 정한다. 고른 등급을 적으면 거짓말이다.
                             card_res = "auto"
@@ -4463,6 +4687,8 @@ def api_status():
         "any_generating": any_project_generating(),
         "openai_detail": state.openai_detail,
         # 키 서버 상태: 승인 대기면 화면 위에 번호를 띄운다.
+        # FLUX / Recraft / Ideogram / Muse: a model whose key has not been handed out is shown locked.
+        "vendors": {v: dots[v] for v in _vend.VENDORS} if dots else _vendor_dots(),
         # atlas_at: when the Atlas list was fetched - the window reads the list again when it changes.
         **({"route": _personal_route(), "atlas": dots["atlas"], "atlas_at": _atlas["at"]} if dots else {}),
         "gw": ({"state": "personal", "phase": _personal["phase"]} if _ed.PERSONAL else
@@ -4497,6 +4723,7 @@ def get_settings():
         "custom_h": state.custom_h,
         "openai_bg_transparent": state.openai_bg_transparent,
         "complexity": state.complexity,
+        "vendor_opts": dict(state.vendor_opts),
         "output_format": state.output_format,
         "gif_size": state.gif_size,
         "gif_frames": state.gif_frames,
@@ -4516,11 +4743,16 @@ def get_settings():
         "naming_padding": state.naming_padding,
         "gallery_columns": state.gallery_columns,
         "ref_limit": state.get_ref_limit(),
-        **({"pid": state.pid, "route_want": dict(state.route_want or {}),
-            # Atlas mode fits the panel to the edit list when there are references: the tab's own count, so a
-            # switch does not fit it by the previous tab's references first
-            "ref_count": _tab_ref_count(state)} if _ed.PERSONAL else {}),
+        **({"pid": state.pid, "route_want": dict(state.route_want or {})} if _ed.PERSONAL else {}),
+        # The panel depends on whether there are references (Atlas's edit list, "원본 크기", Recraft's style): the tab's
+        # own count, so a switch does not fit it by the previous tab's references first.
+        "ref_count": _tab_ref_count(state),
     })
+
+
+def _vendor_dots():
+    return {v: "error" if shared.vendor_rejected[v] else "connected" if shared.vendor_keys[v] else "disconnected"
+            for v in _vend.VENDORS}
 
 
 def _tab_ref_count(p):
@@ -4546,6 +4778,7 @@ def _settings_fingerprint(proj):
         proj.model, proj.aspect, proj.resolution, proj.quality,
         proj.custom_w, proj.custom_h, proj.openai_bg_transparent, proj.complexity, proj.count,
         proj.output_format, proj.gif_size, proj.gif_frames, proj.gif_frame_ms,
+        json.dumps(proj.vendor_opts, sort_keys=True),
         proj.output_dir, proj.fixed_prompt, tuple(proj.prompt_sections or []),
         proj.naming_enabled, proj.naming_prefix, proj.naming_delimiter,
         proj.naming_index_prefix, proj.naming_padding, proj.gallery_columns,
@@ -4616,6 +4849,8 @@ def update_settings():
         state.openai_bg_transparent = bool(d.get("openai_bg_transparent"))
     if "route_want" in d and _ed.PERSONAL:
         state.route_want = _clean_route_want(d.get("route_want"))
+    if isinstance(d.get("vendor_opts"), dict):
+        state.vendor_opts = _vend.clean_opts(d["vendor_opts"])
     if d.get("output_format") in GPT26_FORMATS:
         state.output_format = d["output_format"]
     if "gif_size" in d or "gif_frames" in d or "gif_frame_ms" in d:
@@ -5555,7 +5790,7 @@ def load_setup():
     state.resolution = saved.get("resolution", state.resolution)
     # 제미나이·시드림 카드엔 Quality 라는 설정이 없다. 그 카드를 불러왔다고 탭에서 고른 값을 지우면
     # GPT 로 돌아왔을 때 말없이 값이 바뀐다.
-    if state.model in OPENAI_MODEL_IDS:
+    if state.model in QUALITY_MODEL_IDS:
         state.quality = saved.get("quality", state.quality)
     state.custom_w = _safe_int(saved.get("custom_w"), state.custom_w, lo=16, hi=99999)
     state.custom_h = _safe_int(saved.get("custom_h"), state.custom_h, lo=16, hi=99999)
@@ -5565,7 +5800,10 @@ def load_setup():
     state.complexity = saved.get("complexity") or "high"
     # A card saved before this existed is a PNG. A PNG card leaves the GIF settings
     # as they are; only a GIF knows what they were.
-    state.output_format = saved.get("output_format") if saved.get("output_format") in GPT26_FORMATS else "png"
+    # A Recraft vector card says "svg" about its file, not about a choice: it must not turn a GPT tab to SVG later.
+    state.output_format = saved.get("output_format") if saved.get("output_format") in openai_formats(state.model) else "png"
+    if saved.get("vendor_opts"):
+        state.vendor_opts = _vend.clean_opts(dict(state.vendor_opts, **saved["vendor_opts"]))
     if saved.get("gif_size"):
         state.gif_size, state.gif_frames, state.gif_frame_ms = gif_clamp(
             saved.get("gif_size"), saved.get("gif_frames"), saved.get("gif_frame_ms"))
@@ -5860,8 +6098,8 @@ def _client_gate(model):
             off = ((_personal["rec"].get("keys") or {}).get("ark") or {}).get("models_off") or []
         if phase == "loading":
             return jsonify({"ok": False, "error": "키를 불러오는 중이에요 — 잠시 뒤 다시 눌러 주세요"})
-        if _personal_route() == "atlas":
-            # One Atlas key for every model; which models are open comes from Atlas's list.
+        if _via_atlas(model):
+            # One Atlas key for every model it has; which models are open comes from Atlas's list.
             with _personal_lock:
                 ak = (_personal["rec"].get("keys") or {}).get("atlas") or {}
             if not ak.get("key"):
@@ -5878,6 +6116,10 @@ def _client_gate(model):
     elif model in SEEDREAM_MODEL_IDS:
         if not shared.client_seedream:
             return jsonify({"ok": False, "error": _no_client_error("Seedream")})
+    elif model in VENDOR_MODEL_IDS:
+        v = _vend.vendor_of(model)
+        if not shared.vendor_keys[v]:
+            return jsonify({"ok": False, "error": _no_client_error(_vend.LABEL[v])})
     elif not shared.client_vertex and not shared.client_studio:
         return jsonify({"ok": False, "error": _no_client_error("Gemini")})
     return None
@@ -5911,24 +6153,32 @@ def _billing_gate(p, write=True):
     return None
 
 
+def _via_atlas(model):
+    """Whether this model goes out through the person's Atlas key. FLUX, Recraft, Ideogram and Muse never do - Atlas does
+    not have our versions of them - so they use that company's own key whichever way is chosen."""
+    return _ed.PERSONAL and model not in VENDOR_MODEL_IDS and _personal_route() == "atlas"
+
+
 def _providers_for(p, model):
-    if _ed.PERSONAL and _personal_route() == "atlas":
+    if _via_atlas(model):
         # Every model goes out through the one Atlas key - a Gemini model needs no Google client here.
         return ["atlas"]
     if model in OPENAI_MODEL_IDS:
         return ["openai"]
     if model in SEEDREAM_MODEL_IDS:
         return ["seedream"]
+    if model in VENDOR_MODEL_IDS:
+        return [_vend.vendor_of(model)]
     return p.get_available_providers()
 
 
 def _gen_img_cfg(model, aspect, resolution, quality, custom_w, custom_h, bg_transparent,
                  ref_snapshots, complexity="", output_format="png",
-                 gif_size=None, gif_frames=None, gif_frame_ms=None):
+                 gif_size=None, gif_frames=None, gif_frame_ms=None, vendor_opts=None):
     """The provider-specific size/quality block for one batch — shared by the
     window and the agent path so the two can never disagree about a size."""
-    if _ed.PERSONAL and _personal_route() == "atlas":
-        # One Atlas key for every model (personal edition). Raises atlas.Refused for a value Atlas does not
+    if _via_atlas(model):
+        # One Atlas key for every model it has (personal edition). Raises atlas.Refused for a value Atlas does not
         # take - the window shows why and nothing is queued (never a different value instead).
         snaps = [r for r in (ref_snapshots or []) if r is not None]
         fmt = output_format or "png"
@@ -5938,6 +6188,11 @@ def _gen_img_cfg(model, aspect, resolution, quality, custom_w, custom_h, bg_tran
                                     bg_transparent=bool(bg_transparent) and fmt != "svg", output_format=fmt,
                                     has_refs=bool(snaps), ref_size=(snaps[0].size if snaps else None),
                                     ref_count=len(snaps))
+    if model in VENDOR_MODEL_IDS:
+        # Raises vendors.Refused for a value the model does not take: said in the window, nothing is queued.
+        return _vend.build(model, aspect=aspect, resolution=resolution, quality=quality, custom_w=custom_w,
+                           custom_h=custom_h, transparent=bg_transparent, opts=vendor_opts,
+                           ref_sizes=[r.size for r in (ref_snapshots or []) if r is not None])
     if model in OPENAI_MODEL_IDS and output_format == "gif" and "gif" in openai_formats(model):
         # The frame size is the size. The ratio and resolution menus don't apply.
         size, frames, frame_ms = gif_clamp(gif_size, gif_frames, gif_frame_ms)
@@ -6098,16 +6353,21 @@ def _start_generate_window():
         return jsonify({"ok": False, "svg_no_refs": True, "error": SVG_NO_REFS_ERROR})
     ref_payloads = [p.ref_image_to_bytes(r) if r is not None else None for r in ref_snapshots]
     # 화면은 GPT 에서 늘 실제 값을 보낸다. 고른 적 없는 탭이 그대로 오면 모델 설정 값으로 시작한다.
-    quality = p.quality or (openai_start_quality(model, p.model_prefs) if model in OPENAI_MODEL_IDS else "")
-    if not p.quality and quality and _ed.PERSONAL and _personal_route() == "atlas":
+    quality = p.quality
+    if quality and quality not in quality_levels(model) and (model in VENDOR_MODEL_IDS or quality in ("fast", "quality")):
+        # Picked on another model: the nearest level when the panel is kept, else this model's start value - as shown.
+        keep = (p.model_prefs or {}).get("keep_panel")
+        quality = "" if not keep else _vend.fit_quality(model, quality) if model in VENDOR_MODEL_IDS else quality
+    quality = quality or (openai_start_quality(model, p.model_prefs) if model in QUALITY_MODEL_IDS else "")
+    if not p.quality and quality and _via_atlas(model):
         # Never chosen: the start value as the window shows it on Atlas (gpt-image-2 has no auto there).
         quality = _atlas_mod.fit_start_quality(_atlas_catalog(), model, quality,
                                                any(r is not None for r in ref_snapshots))
     try:
         img_cfg = _gen_img_cfg(model, p.aspect, p.resolution, quality, p.custom_w, p.custom_h,
                                p.openai_bg_transparent, ref_snapshots, p.complexity,
-                               p.output_format, p.gif_size, p.gif_frames, p.gif_frame_ms)
-    except _atlas_mod.Refused as e:
+                               p.output_format, p.gif_size, p.gif_frames, p.gif_frame_ms, p.vendor_opts)
+    except (_atlas_mod.Refused, _vend.Refused) as e:
         return jsonify({"ok": False, "error": str(e)})
     return _enqueue_batch(
         p, model=model, providers=providers, prompt=prompt, count=count,
@@ -6118,7 +6378,7 @@ def _start_generate_window():
         pinned_ref_paths=[x for i, x in enumerate(p.ref_path_list)
                           if x and i < len(p.ref_pinned) and p.ref_pinned[i]],
         fixed_prompt=p.fixed_prompt, prompt_sections=list(p.prompt_sections),
-        batch_id=uuid.uuid4().hex[:12], agent=False)
+        batch_id=uuid.uuid4().hex[:12], agent=False, vendor_opts=p.vendor_opts)
 
 
 def _agent_settings_problem(model, aspect, resolution, quality):
@@ -6142,6 +6402,18 @@ def _agent_settings_problem(model, aspect, resolution, quality):
             return {"error": "bad_resolution", "allowed": list(tiers)}   # table order, lowest first
         if aspect != "auto" and aspect not in tiers[resolution]:
             return {"error": "bad_aspect", "allowed": ["auto", "custom"] + sorted(tiers[resolution])}
+        return None
+    if model in VENDOR_MODEL_IDS:
+        spec = _vend.MODELS[model]
+        if aspect not in _vend.aspects(model):
+            return {"error": "bad_aspect", "allowed": _vend.aspects(model)}
+        tiers = spec["resolutions"] + ([_vend.SOURCE] if spec.get("source") else [])
+        if resolution not in tiers and aspect != "custom":
+            return {"error": "bad_resolution", "allowed": tiers}
+        if resolution == _vend.SOURCE and aspect != "auto":        # the reference decides the ratio
+            return {"error": "bad_aspect", "allowed": ["auto"]}
+        if spec["qualities"] and quality not in spec["qualities"]:
+            return {"error": "bad_quality", "allowed": spec["qualities"]}
         return None
     if aspect != "auto" and not _gemini_aspect_ok(model, aspect):
         ok = sorted(a for a in _GEMINI_ASPECTS_31 if _gemini_aspect_ok(model, a))
@@ -6213,6 +6485,8 @@ def _agent_default_resolution(model):
     if model in SEEDREAM_MODEL_IDS:
         tiers = list(_SEEDREAM_SIZES.get(model) or [])     # table order, lowest first
         return tiers[-1] if tiers else "2K"
+    if model in VENDOR_MODEL_IDS:
+        return _vend.MODELS[model]["start_resolution"]
     tiers = _GEMINI_IMAGE_SIZES.get(_normalize_model_name(model)) or ()
     return next((t for t in ("4K", "2K", "1K") if t in tiers), "1K")
 
@@ -6371,7 +6645,7 @@ def _agent_batch(p, d, batch_id, check_only):
     aspect = str(s.get("aspect") or ("1:1" if model in OPENAI_MODEL_IDS and not d.get("ref_paths") else "auto"))
     resolution = str(s.get("resolution") or _agent_default_resolution(model))
     # 칸이 없는 모델(제미나이·시드림)에는 지어내지 않는다 — 기록에 남아 Load 때 고른 값처럼 보인다.
-    quality = str(s.get("quality") or (openai_start_quality(model) if model in OPENAI_MODEL_IDS else ""))
+    quality = str(s.get("quality") or (openai_start_quality(model) if model in QUALITY_MODEL_IDS else ""))
     # 숫자 칸도 다른 칸과 같다: 보낸 값이 안 맞으면 고치지 않고 거절한다. count 50 이 조용히 10 이 되면
     # 시킨 것과 다른 장수로 돈이 나간다.
     numbers = {"count": (1, 1, 10), "custom_w": (1024, 16, 99999), "custom_h": (1024, 16, 99999)}
@@ -6404,14 +6678,26 @@ def _agent_batch(p, d, batch_id, check_only):
         return jsonify({"ok": False, "model": model, "field": "complexity",
                         "error": "bad_complexity", "allowed": openai_complexities(model)})
     complexity = complexity or "high"
+    # grounding, colors ... : only what this model has, refused otherwise (vendors.agent_opts).
+    vendor_opts, bad = _vend.agent_opts(model if model in VENDOR_MODEL_IDS else "", s)
+    if not bad and s.get("style_match") and not d.get("ref_paths"):
+        bad = {"error": "bad_style_match", "field": "style_match", "allowed": [],
+               "hint": "style_match says how closely to follow the references - send ref_paths with it"}
+    if bad:
+        return jsonify(dict({"ok": False, "model": model}, **bad))
+    if model in VENDOR_MODEL_IDS:
+        bad = _text_problem(prompt, "prompt", _vend.PROMPT_MAX.get(_vend.vendor_of(model)))
+        if bad:
+            return jsonify(dict(bad, model=model))
     # Same rule for the format and the GIF values: what was sent is checked, what
     # was left out is the plain default.
-    formats = openai_formats(model)
+    svg_only = model in VENDOR_MODEL_IDS and _vend.MODELS[model].get("svg")
+    formats = ["svg"] if svg_only else openai_formats(model)
     output_format = str(s.get("output_format") or "")
     if output_format and output_format not in formats:
         return jsonify({"ok": False, "model": model, "field": "output_format",
                         "error": "bad_output_format", "allowed": formats})
-    output_format = output_format or "png"
+    output_format = "png" if svg_only else output_format or "png"      # a Vector model's own request says svg
     gif_size, gif_frames, gif_frame_ms = GIF_DEFAULT_SIZE, GIF_DEFAULT_FRAMES, GIF_DEFAULT_FRAME_MS
     if output_format == "gif":
         if s.get("gif_size") not in (None, ""):
@@ -6453,14 +6739,19 @@ def _agent_batch(p, d, batch_id, check_only):
     snaps, payloads, err = _agent_refs(p, model, ref_paths, encode=not check_only)
     if err:
         return jsonify(dict({"ok": False}, **err))
-    img_cfg = _gen_img_cfg(model, aspect, resolution, quality, custom_w, custom_h,
-                           bg_transparent, snaps, complexity,
-                           output_format, gif_size, gif_frames, gif_frame_ms)
-    for im in snaps:
-        try:
-            im.close()
-        except Exception:
-            pass
+    try:
+        img_cfg = _gen_img_cfg(model, aspect, resolution, quality, custom_w, custom_h,
+                               bg_transparent, snaps, complexity,
+                               output_format, gif_size, gif_frames, gif_frame_ms, vendor_opts)
+    except _vend.Refused as e:
+        return jsonify({"ok": False, "model": model, "field": e.field, "error": "bad_" + e.field,
+                        "detail": str(e), "allowed": e.allowed})
+    finally:
+        for im in snaps:
+            try:
+                im.close()
+            except Exception:
+                pass
     # 이 요청에서 쓰지 않은 칸을 알려 준다. output_dir·fixed_prompt 처럼 탭 설정에 있는 이름은 보내는
     # 쪽이 오타인지 알 수 없어, 시킨 폴더가 아닌 곳에 저장돼도 아무도 모른다.
     ignored = sorted(set(s) - _AGENT_SETTINGS - (_AGENT_GIF_SETTINGS if output_format == "gif" else set()))
@@ -6487,7 +6778,7 @@ def _agent_batch(p, d, batch_id, check_only):
         ref_paths=[str(x) for x in ref_paths], pinned_ref_paths=[],
         # "Load setup" on an agent image brings its prompt back as one section.
         fixed_prompt="", prompt_sections=[prompt],
-        batch_id=batch_id, agent=True)
+        batch_id=batch_id, agent=True, vendor_opts=vendor_opts)
     answer = r.get_json()
     if not answer.get("ok"):
         return r
@@ -6499,12 +6790,12 @@ def _agent_batch(p, d, batch_id, check_only):
 
 _AGENT_GIF_SETTINGS = {"gif_size", "gif_frames", "gif_frame_ms"}
 _AGENT_SETTINGS = {"model", "aspect", "resolution", "quality", "count", "custom_w", "custom_h",
-                   "openai_bg_transparent", "complexity", "output_format"}
+                   "openai_bg_transparent", "complexity", "output_format"} | set(_vend.default_opts())
 
 
 def _enqueue_batch(p, *, model, providers, prompt, count, aspect, resolution, quality,
                    custom_w, custom_h, img_cfg, ref_payloads, ref_paths, pinned_ref_paths,
-                   fixed_prompt, prompt_sections, batch_id, agent):
+                   fixed_prompt, prompt_sections, batch_id, agent, vendor_opts=None):
     naming = p.get_naming_settings()
     same = _mini_same_key(model, prompt, aspect, resolution, quality, custom_w, custom_h, img_cfg, ref_payloads)
     # --- Atomic critical section -----------------------------------------
@@ -6576,6 +6867,7 @@ def _enqueue_batch(p, *, model, providers, prompt, count, aspect, resolution, qu
                 "custom_h": custom_h,
                 "openai_bg_transparent": bool(img_cfg.get("background") == "transparent"),
                 "complexity": img_cfg.get("complexity", ""),
+                "vendor_opts": _vend.used_opts(model, vendor_opts) if model in VENDOR_MODEL_IDS else {},
                 # img_cfg says "png" too, for a cut-out; this is about the file's kind.
                 "output_format": img_cfg.get("output_format") if img_cfg.get("output_format") in ("gif", "svg") else "png",
                 "billing_team_id": p.billing_team_id,
@@ -7221,11 +7513,13 @@ def new_project():
     # Reset prompts + settings to defaults
     state.fixed_prompt = ""
     state.prompt_sections = [""]
-    state.model = "gemini-3-pro-image"
+    state.model = _default_model()
     state.aspect = "16:9"
     state.resolution = "4K"
+    state.openai_bg_transparent = False      # the default model can do it, so nothing else clears it
     state.quality = ""
     state.complexity = "high"
+    state.vendor_opts = _vend.default_opts()
     state.count = 1
     state.naming_enabled = False
     with state.file_counter_lock:
@@ -7878,9 +8172,12 @@ def _mini_batch_meta(model, prompt, resolution, quality, img_cfg, same=""):
     try:
         fmt = str((img_cfg or {}).get("output_format") or "").lower()
         q = ""
-        if quality and openai_qualities(model):             # 품질은 GPT 에만 뜻이 있다
+        if model in VENDOR_MODEL_IDS:                       # 업체 모델은 보낼 값이 그대로 온다
+            q = str(quality or "")
+        elif quality and openai_qualities(model):           # 품질은 GPT 에만 뜻이 있다
             q = str(openai_clamp_quality(model, quality))
-        return {"model": str(model or ""), "res": str(resolution or ""), "quality": q,
+        res = {_vend.SOURCE: "원본 크기", "SVG": ""}.get(resolution, resolution)     # SVG 는 fmt 로 한 번만
+        return {"model": str(model or ""), "res": str(res or ""), "quality": q,
                 "fmt": fmt.upper() if fmt in ("gif", "svg") else "", "prompt": str(prompt or "")[:300],
                 "same": str(same or "")}
     except Exception:
@@ -8546,7 +8843,8 @@ def _keys_fingerprint(keys):
     vx = keys.get("vertex") or {}
     raw = json.dumps([keys.get("openai") or "", keys.get("studio") or "", keys.get("ark") or "",
                       vx.get("project") or "", vx.get("location") or "",
-                      vx.get("sa_email") or "", bool(vx.get("adc"))])
+                      vx.get("sa_email") or "", bool(vx.get("adc"))]
+                     + [keys.get(v) or "" for v in _vend.VENDORS])
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
@@ -8668,13 +8966,17 @@ def _apply_keys(keys, source):
             shared.client_seedream = None
             shared.seedream_status = "error" if keys.get("ark") else "disconnected"
 
+        shared.vendor_keys = {v: keys.get(v) or "" for v in _vend.VENDORS}
+        shared.vendor_rejected = {v: False for v in _vend.VENDORS}
+
         _keys_rt["ids"] = ids            # published last, once the clients are in place
 
     if openai_built:
         # 부팅 직후 백그라운드로 가벼운 연결 자가진단 (무과금).
         threading.Thread(target=state._openai_selftest, daemon=True).start()
     have = [n for n, ok in (("Studio", shared.client_studio), ("Vertex", shared.client_vertex),
-                            ("OpenAI", shared.client_openai), ("Seedream", shared.client_seedream)) if ok]
+                            ("OpenAI", shared.client_openai), ("Seedream", shared.client_seedream))
+            + tuple((_vend.LABEL[v], shared.vendor_keys[v]) for v in _vend.VENDORS) if ok]
     state.log("keys from %s: %s" % (source, ", ".join(have) or "none"))
     return True
 
@@ -8691,6 +8993,8 @@ def _drop_all_keys(msg=_CUT_OFF_MSG):
             setattr(shared, attr, None)
         shared.vertex_status = shared.studio_status = "disconnected"
         shared.openai_status = shared.seedream_status = "disconnected"
+        shared.vendor_keys = {v: "" for v in _vend.VENDORS}
+        shared.vendor_rejected = {v: False for v in _vend.VENDORS}
         _keys_rt["ids"] = None
         _keys_rt["source"] = ""
     _set_gw("revoked", "", msg)
@@ -8847,7 +9151,8 @@ import atlas as _atlas_mod
 PERSONAL_RETRY_S = 0.5          # vault not openable yet (right after logon): try again this often, 60 times
 _personal_lock = threading.Lock()
 _personal = {"phase": "loading", "rec": _pk.empty()}
-_PERSONAL_PROVIDER = {"openai": "openai", "seedream": "ark", "gemini": "studio", "studio": "studio", "atlas": "atlas"}
+_PERSONAL_PROVIDER = {"openai": "openai", "seedream": "ark", "gemini": "studio", "studio": "studio", "atlas": "atlas",
+                      **{_vend.LABEL[v].lower(): v for v in _vend.VENDORS}}
 # Atlas: a request body is at most 50 MB (413 above); Nano Banana takes 7 MB a picture, Seedream 30 MB and
 # 6000x6000, GPT 50 MB. Base64 lengths, kept under the limits like the Seedream path (_fit_ref_data_url).
 ATLAS_BODY_B64_MAX = int(45 * 1024 * 1024)
@@ -8868,9 +9173,10 @@ def _personal_dots():
     with _personal_lock:
         pub = _pk.public_status(_personal["rec"])
     built = {"studio": shared.studio_status, "openai": shared.openai_status, "ark": shared.seedream_status,
-             "atlas": ""}
+             "atlas": "", **{v: "" for v in _vend.VENDORS}}
     out = {}
-    for prov, name in (("studio", "studio"), ("openai", "openai"), ("ark", "seedream"), ("atlas", "atlas")):
+    for prov, name in (("studio", "studio"), ("openai", "openai"), ("ark", "seedream"), ("atlas", "atlas"),
+                       *((v, v) for v in _vend.VENDORS)):
         k = pub.get(prov) or {}
         if not k.get("set"):
             out[name] = "disconnected"
@@ -9095,9 +9401,9 @@ def _personal_recheck():
         key = k.get("key") or ""
         new = dict(k)
         new.pop("company", None)             # written by the first builds of 2026-11-23, no longer used
-        # An Atlas key marked rejected is checked again too: a build from before the Atlas switch reads this
-        # record, does not know "atlas" and marks it rejected - the free balance call puts that right.
-        if new.get("state") == "unchecked" or (prov == "atlas" and new.get("state") == "rejected" and key):
+        # A key of a provider added later (Atlas, FLUX ...) marked rejected is checked again too: an older build reads
+        # this record, does not know that provider and marks it rejected - the free check puts that right.
+        if new.get("state") == "unchecked" or (prov in ("atlas",) + _vend.VENDORS and new.get("state") == "rejected" and key):
             v = _pk.verify(prov, key, ark_models=_personal_ark_models() if prov == "ark" else None)
             if v["result"] == "ok":
                 new.update(state="ok", models_off=v["models_off"], checked_at=_pk.now_iso())
@@ -9142,8 +9448,8 @@ def _personal_hint(err):
     """The personal edition explains the provider refusals people hit with their own accounts."""
     if not _ed.PERSONAL or not err:
         return err
-    if "아틀라스" in err:
-        return err                  # the Atlas path already says it in these words (a second "키가 거절됐어요" doubled it)
+    if "아틀라스" in err or "키가 거절됐어요" in err:
+        return err                  # Atlas, FLUX ... already say it in these words (a second "키가 거절됐어요" doubled it)
     low = err.lower()
     if "organization must be verified" in low:
         return "OpenAI 조직 인증이 필요해요 — platform.openai.com 설정 > Organization 에서 인증해 주세요 (%s)" % err

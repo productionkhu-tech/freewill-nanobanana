@@ -88,5 +88,6 @@ check("unreadable", K.load(bad) == ("unreadable", None))
 st = K.public_status(REC)
 check("status no secrets", KEY_B not in json.dumps(st) and st["openai"]["tail"] == "2222" and st["openai"]["set"] and not st["studio"]["set"])
 check("status models_off", st["ark"]["models_off"] == ["seedream-5-5-261028"] and st["ark"]["state"] == "unchecked")
-check("client keys", K.client_keys(REC) == {"studio": "", "openai": KEY_B, "ark": "k3-good123", "vertex": None})
+check("client keys", K.client_keys(REC) == {"studio": "", "openai": KEY_B, "ark": "k3-good123", "vertex": None,
+                                                "bfl": "", "recraft": "", "ideogram": "", "meta": ""})
 done()

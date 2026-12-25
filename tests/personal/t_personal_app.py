@@ -109,7 +109,7 @@ def restart():
 
 
 check("company zero: nb_gateway calls", set(gw_calls) <= {"vault_get", "vault_put"}, sorted(set(gw_calls)))
-check("company zero: no env keys used", applied and applied[-1] == {"studio": "", "openai": "", "ark": "", "vertex": None}, applied[-1:])
+check("company zero: no env keys used", applied and applied[-1] == {"studio": "", "openai": "", "ark": "", "vertex": None, "bfl": "", "recraft": "", "ideogram": "", "meta": ""}, applied[-1:])
 check("company zero: no usage spool", not os.path.exists(os.path.join(P["data"], "usage_spool.jsonl")))
 check("company zero: company folder untouched", sorted(os.listdir(co)) == ["gateway.json", "gw_keys.vault", "gw_token.vault"])
 check("status says personal", c.get("/api/status", headers=H).get_json()["gw"]["state"] == "personal")

@@ -506,7 +506,7 @@ def _bearer(data_dir):
 def fetch_keys(data_dir, app_version="", timeout=15):
     """Every provider key, from the gateway. Kept in the vault as the offline copy.
 
-    Returns a dict: openai/studio/ark (str), vertex (dict or None), known_hashes,
+    Returns a dict: openai/studio/ark/bfl/recraft/ideogram/meta (str), vertex (dict or None), known_hashes,
     key_ids, fetched_at. Raises GatewayError."""
     url, auth = _bearer(data_dir)
     try:
@@ -526,6 +526,11 @@ def fetch_keys(data_dir, app_version="", timeout=15):
         "openai": str(k.get("openai") or "").strip(),
         "studio": str(k.get("studio") or "").strip(),
         "ark": str(k.get("ark") or "").strip(),
+        # "" while the gateway has no such secret: the app shows those models locked
+        "bfl": str(k.get("bfl") or "").strip(),
+        "recraft": str(k.get("recraft") or "").strip(),
+        "ideogram": str(k.get("ideogram") or "").strip(),
+        "meta": str(k.get("meta") or "").strip(),
         "vertex": None,
         "known_hashes": [h for h in (d.get("known_hashes") or []) if isinstance(h, str)],
         "key_ids": d.get("key_ids") or {},
@@ -705,7 +710,7 @@ def _decider(keys, defaults=None, _home=None):
     Returns (decide, known_hashes, sa_email, home); decide(name, value) gives
     "drop", "placeholder" or None."""
     known = set(keys.get("known_hashes") or [])
-    for k in ("openai", "studio", "ark"):
+    for k in ("openai", "studio", "ark", "bfl", "recraft", "ideogram", "meta"):
         if keys.get(k):
             known.add(_h(keys[k]))
     vx = keys.get("vertex") or {}

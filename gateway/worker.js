@@ -19,6 +19,9 @@
  *   Secret       : OPENAI_KEY        the real provider key
  *   Secret       : STUDIO_KEY        Gemini API (AI Studio) key
  *   Secret       : ARK_KEY           BytePlus ModelArk (Seedream) key
+ *   Secret       : BFL_KEY / RECRAFT_KEY / IDEOGRAM_KEY / META_KEY   FLUX / Recraft / Ideogram / Muse keys. Not set =
+ *                  the app shows those models as locked and everything else works as before.
+ *   Secret       : TRACKER_KEY       lets the public cost page read GET /tracker/usage (daily sums, nothing else)
  *   Secret       : VERTEX_SA         Vertex service-account JSON — never leaves here;
  *                                    apps get 1-hour access tokens minted from it
  *   Secret       : RETIRED_KEY_HASHES comma-separated SHA-256 of rotated-out keys, so
@@ -310,7 +313,8 @@ async function knownKeyHashes(env) {
       if (/^[0-9a-f]{64}$/.test(v)) out.add(v);
     }
   }
-  for (const k of [env.OPENAI_KEY, env.STUDIO_KEY, env.ARK_KEY]) {
+  for (const k of [env.OPENAI_KEY, env.STUDIO_KEY, env.ARK_KEY, env.BFL_KEY, env.RECRAFT_KEY, env.IDEOGRAM_KEY,
+                   env.META_KEY]) {
     if (clean(k)) out.add(await sha256Hex(clean(k)));
   }
   return [...out];
@@ -337,9 +341,14 @@ async function keyBundle(env) {
   }
   return {
     v: 2,
-    keys: { openai: clean(env.OPENAI_KEY), studio: clean(env.STUDIO_KEY), ark: clean(env.ARK_KEY) },
+    // 옛 앱은 모르는 이름을 읽지 않는다. 없는 키는 "" 로 나가고, 앱은 그 모델을 잠가 보인다.
+    keys: { openai: clean(env.OPENAI_KEY), studio: clean(env.STUDIO_KEY), ark: clean(env.ARK_KEY),
+            bfl: clean(env.BFL_KEY), recraft: clean(env.RECRAFT_KEY), ideogram: clean(env.IDEOGRAM_KEY),
+            meta: clean(env.META_KEY) },
     key_ids: { openai: await id(env.OPENAI_KEY), studio: await id(env.STUDIO_KEY),
-               ark: await id(env.ARK_KEY) },
+               ark: await id(env.ARK_KEY), bfl: await id(env.BFL_KEY),
+               recraft: await id(env.RECRAFT_KEY), ideogram: await id(env.IDEOGRAM_KEY),
+               meta: await id(env.META_KEY) },
     vertex,
     known_hashes: await knownKeyHashes(env),
   };
@@ -755,8 +764,8 @@ async function handleAdmin(request, env, path) {
         `INSERT INTO prices
            (model, effective_from, provider, mode, in_text_per_m, in_image_per_m, out_per_m,
             out_text_per_m, per_image, per_image_hi, px_threshold, per_image_hi2, px_threshold2,
-            in_per_image, in_free_count, verified, note, updated_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            in_per_image, in_free_count, per_credit, verified, note, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
          ON CONFLICT(model, effective_from) DO UPDATE SET
            provider=excluded.provider, mode=excluded.mode,
            in_text_per_m=excluded.in_text_per_m, in_image_per_m=excluded.in_image_per_m,
@@ -765,6 +774,7 @@ async function handleAdmin(request, env, path) {
            per_image_hi=excluded.per_image_hi, px_threshold=excluded.px_threshold,
            per_image_hi2=excluded.per_image_hi2, px_threshold2=excluded.px_threshold2,
            in_per_image=excluded.in_per_image, in_free_count=excluded.in_free_count,
+           per_credit=excluded.per_credit,
            verified=excluded.verified, note=excluded.note, updated_at=excluded.updated_at`)
         .bind(model, eff,
               String(b.provider || (prev && prev.provider) || "").slice(0, 24),
@@ -785,6 +795,8 @@ async function handleAdmin(request, env, path) {
               num(b.px_threshold2, prev && prev.px_threshold2),
               num(b.in_per_image, prev && prev.in_per_image),
               num(b.in_free_count, prev && prev.in_free_count),
+              // mode='credit' 의 1크레딧 값 (prices4.sql)
+              num(b.per_credit, prev && prev.per_credit),
               b.verified ? 1 : 0, String(b.note || "").slice(0, 200), nowIso()).run();
       return json({ ok: true, model, effective_from: eff });
     }
@@ -1708,7 +1720,9 @@ async function loadUsage() {
           busiest ? "가장 많은 날 " + busiest.day + " · " + (useKrw ? krw(busiest.cost_krw) : usd(busiest.cost_usd)) : "")
     + (d.unpriced_images > 0
         ? kpi("단가 미설정", nf(d.unpriced_images) + "장", "단가 탭에서 채우면 이 기간 금액이 다시 계산됩니다", true)
-        : kpi("단가 확인", "전부 확인됨", "이 기간의 모든 모델에 단가가 있습니다"));
+        : kpi("단가 확인", "전부 확인됨", "이 기간의 모든 모델에 단가가 있습니다"))
+    + (d.no_credit_rows > 0
+        ? kpi("금액 미확인", nf(d.no_credit_rows) + "건", "업체가 차감 크레딧을 알려 주지 않아 합계에 빠진 건입니다", true) : "");
 
   document.getElementById("trend").innerHTML = trendSvg(fillDays(f, t, dayRows), useKrw);
 
@@ -1726,7 +1740,8 @@ async function loadUsage() {
     const v = useKrw ? r.cost_krw : r.cost_usd;
     h += '<tr><td>' + esc(r.label)
       + (r.archived ? ' <span class="pill arch">보관</span>' : '')
-      + (r.unpriced > 0 ? ' <span class="pill">단가없음</span>' : '') + '</td>'
+      + (r.unpriced > 0 ? ' <span class="pill">단가없음</span>' : '')
+      + (r.no_credit > 0 ? ' <span class="pill">금액 미확인 ' + nf(r.no_credit) + '</span>' : '') + '</td>'
       + '<td class="num">' + nf(r.images) + '</td>'
       + '<td class="num muted">' + pct(v, useKrw ? totalKrw : d.total_cost_usd) + '</td>'
       + (useKrw ? '<td class="num">' + krw(r.cost_krw) + '</td>' : '')
@@ -1884,7 +1899,7 @@ async function loadPrices() {
         + '<th class="num">입력 텍스트 / 이미지 (1M)</th><th class="num">출력 이미지 / 텍스트·생각 (1M)</th>'
         + '<th class="num">장당</th><th class="num">장당(고화소)</th><th class="num">픽셀 기준</th>'
         + '<th class="num">장당(고화소2) / 픽셀 기준2</th>'
-        + '<th class="num">레퍼런스 장당 / 무료</th><th>상태</th><th></th></tr>';
+        + '<th class="num">레퍼런스 장당 / 무료</th><th class="num">크레딧당</th><th>상태</th><th></th></tr>';
   rows.forEach((p, i) => {
     const id = "p_" + i;
     const latest = !rows.some(q => q.model === p.model && q.effective_from > p.effective_from);
@@ -1892,7 +1907,8 @@ async function loadPrices() {
       + '<td class="muted">' + esc(p.effective_from)
       + (latest ? ' <span class="ok" style="font-size:11px">현재</span>' : '') + '</td>'
       + '<td><select id="' + id + '_mode"><option value="token"' + (p.mode === "token" ? " selected" : "") + '>토큰</option>'
-      + '<option value="image"' + (p.mode === "image" ? " selected" : "") + '>장수</option></select></td>'
+      + '<option value="image"' + (p.mode === "image" ? " selected" : "") + '>장수</option>'
+      + '<option value="credit"' + (p.mode === "credit" ? " selected" : "") + '>크레딧</option></select></td>'
       + '<td class="num"><input id="' + id + '_it" value="' + p.in_text_per_m + '" size="4"> / '
       + '<input id="' + id + '_ii" value="' + p.in_image_per_m + '" size="4"></td>'
       + '<td class="num"><input id="' + id + '_o" value="' + p.out_per_m + '" size="5"> / '
@@ -1904,6 +1920,7 @@ async function loadPrices() {
       + '<input id="' + id + '_px2" value="' + (p.px_threshold2 || 0) + '" size="8"></td>'
       + '<td class="num"><input id="' + id + '_ip" value="' + p.in_per_image + '" size="5"> / '
       + '<input id="' + id + '_if" value="' + p.in_free_count + '" size="2"></td>'
+      + '<td class="num"><input id="' + id + '_pc" value="' + (p.per_credit || 0) + '" size="5"></td>'
       + '<td>' + (p.verified ? '<span class="ok">확인됨</span>' : '<span class="pill">확인 필요</span>') + '</td>'
       + '<td class="num"><button class="ghost" data-save-price="' + esc(p.model) + '" data-pid="' + id
       + '" data-eff="' + esc(p.effective_from) + '">이 행 수정</button>'
@@ -1928,7 +1945,7 @@ async function savePrice(model, id, eff) {
     in_text_per_m: v("_it"), in_image_per_m: v("_ii"), out_per_m: v("_o"), out_text_per_m: v("_ot"),
     per_image: v("_pi"), per_image_hi: v("_ph"), px_threshold: v("_px"),
     per_image_hi2: v("_ph2"), px_threshold2: v("_px2"),
-    in_per_image: v("_ip"), in_free_count: v("_if"), verified: 1 }) });
+    in_per_image: v("_ip"), in_free_count: v("_if"), per_credit: v("_pc"), verified: 1 }) });
   if (!d.ok) return alert(d.error || "실패");
   loadPrices();
 }
@@ -2218,8 +2235,8 @@ async function handleUsage(request, env, rec) {
        (id, ts, day, team_id, project_id, token_id, user, machine,
         provider, model, size, quality, images,
         in_text_tokens, in_image_tokens, out_tokens, out_text_tokens, out_px, ref_images,
-        elapsed_ms, app_version, created_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+        credits, elapsed_ms, app_version, created_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
   const created = nowIso();
   const batch = [];
   // 옛 프로젝트 id -> 시트 PJ id. 앱의 탭이나 아직 못 보낸 spool 은 이관 전 id 를
@@ -2240,6 +2257,9 @@ async function handleUsage(request, env, rec) {
       Number(e.in_text_tokens) || 0, Number(e.in_image_tokens) || 0,
       Number(e.out_tokens) || 0, Number(e.out_text_tokens) || 0,
       Number(e.out_px) || 0, Number(e.ref_images) || 0,
+      // 업체가 응답에 적어 준 차감 크레딧 (FLUX · Recraft · Ideogram). 안 적어 줬으면 0 이 아니라 NULL —
+      // 0 으로 적으면 "공짜" 와 "모름" 이 구분되지 않는다. 음수·글자는 모름으로 본다.
+      e.credits == null || !(Number(e.credits) >= 0) ? null : Number(e.credits),
       e.elapsed_ms == null ? null : Number(e.elapsed_ms),
       String(e.app_version || "").slice(0, 32), created));
   }
@@ -2285,10 +2305,15 @@ const GROUPS = {
  * mode='image' 는 장당가인데 출력 픽셀이 px_threshold 를 넘으면 고화소 단가를 쓰고
  * (seedream-5-0-pro: 2.61M px 초과 $0.09), px_threshold2 를 넘으면 두 번째 고화소 단가
  * (seedream-5-5: 4.63M px 초과 = 4K $0.079, prices3.sql), 레퍼런스는 무료 장수를 뺀 만큼만 붙는다.
+ *
+ * mode='credit' 은 업체가 응답에 적어 준 차감 크레딧의 합에 1크레딧 값을 곱한다 (prices4.sql). 화소·품질·레퍼런스에
+ * 따른 단가표를 우리가 들고 있지 않아도 청구액과 맞는다. 크레딧을 못 받은 행은 no_credit 으로 따로 센다.
  */
 const COST_USD = `
   COALESCE(
-    CASE WHEN p.mode='image'
+    CASE WHEN p.mode='credit'
+         THEN COALESCE(e.credits, 0) * p.per_credit
+         WHEN p.mode='image'
          THEN e.images * (CASE WHEN COALESCE(p.px_threshold2, 0) > 0 AND e.out_px > p.px_threshold2
                                THEN p.per_image_hi2
                                WHEN p.px_threshold > 0 AND e.out_px > p.px_threshold
@@ -2326,6 +2351,47 @@ const FX_JOIN = `
 // 원화 합계가 조용히 적게 나온다 — 가진 것 중 가장 오래된 환율로 메운다.
 // (오늘 환율로 메우면 지난달 숫자가 매일 달라진다.)
 const KRW_RATE = `COALESCE(f.usd_krw, (SELECT usd_krw FROM fx_rates ORDER BY day LIMIT 1), 0)`;
+
+/**
+ * 공개 비용 페이지(nanobanana-tracker)가 읽어 가는 하루 합계. 청구서를 직접 읽을 수 없는 회사만 낸다 — Google · OpenAI ·
+ * BytePlus 는 그쪽이 청구서에서 이미 세므로 여기 넣으면 두 번 잡힌다. 누구나 보는 페이지로 나가는 값이라 팀 · 프로젝트 ·
+ * 사람 · PC · 잔액은 싣지 않는다. unknown = 금액을 모르는 건수(크레딧을 못 받았거나 단가가 없음).
+ */
+const TRACKER_PROVIDERS = ["bfl", "recraft", "ideogram", "meta"];
+// 트래커는 5분마다 두세 달 치를 묻는다. 부분 색인 idx_usage_tracker(prices4.sql)가 이 글자 그대로일 때만 쓰이므로
+// 회사를 더하면 색인도 새로 만들 것 — 아니면 부를 때마다 기록 전체를 훑는다.
+const TRACKER_WHERE = `provider IN (${TRACKER_PROVIDERS.map((p) => `'${p}'`).join(",")})`;
+
+async function handleTrackerUsage(url, env) {
+  const from = url.searchParams.get("from") || "", to = url.searchParams.get("to") || "";
+  if (![from, to].every((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)) || from > to) {
+    return json({ ok: false, error: "from / to must be YYYY-MM-DD" }, 400);
+  }
+  const r = await env.USAGE_DB.prepare(`
+    WITH g AS (
+      SELECT e.day AS day, e.provider AS provider, e.model AS model, e.out_px AS out_px, e.ref_images AS ref_images,
+             COUNT(*)               AS rows_n,
+             SUM(e.images)          AS images,
+             SUM(e.in_text_tokens)  AS in_text_tokens,
+             SUM(e.in_image_tokens) AS in_image_tokens,
+             SUM(e.out_tokens)      AS out_tokens,
+             SUM(e.out_text_tokens) AS out_text_tokens,
+             SUM(e.credits)         AS credits,
+             SUM(CASE WHEN e.credits IS NULL THEN 1 ELSE 0 END) AS credits_null
+      FROM usage_events e
+      WHERE e.day >= ? AND e.day <= ? AND e.${TRACKER_WHERE}
+      GROUP BY 1, 2, 3, 4, 5
+    )
+    SELECT e.day AS day, e.provider AS provider, e.model AS model, SUM(e.images) AS images,
+           SUM(${COST_USD}) AS cost_usd,
+           SUM(CASE WHEN p.model IS NULL OR p.verified=0 THEN e.rows_n
+                    WHEN p.mode='credit' THEN e.credits_null ELSE 0 END) AS unknown
+    FROM g e
+    ${PRICE_JOIN}
+    GROUP BY e.day, e.provider, e.model
+    ORDER BY e.day, e.provider, e.model`).bind(from, to).all();
+  return json({ ok: true, day_basis: "UTC", from, to, rows: r.results || [] });
+}
 
 async function handleAdminUsage(url, env) {
   const from = (url.searchParams.get("from") || "0000-01-01").slice(0, 10);
@@ -2367,6 +2433,8 @@ async function handleAdminUsage(url, env) {
              SUM(e.in_image_tokens) AS in_image_tokens,
              SUM(e.out_tokens)      AS out_tokens,
              SUM(e.out_text_tokens) AS out_text_tokens,
+             SUM(e.credits)         AS credits,
+             SUM(CASE WHEN e.credits IS NULL THEN 1 ELSE 0 END) AS credits_null,
              MAX(e.machine)         AS first_name
       FROM usage_events e
       WHERE e.day >= ? AND e.day <= ?${statusSql}
@@ -2379,6 +2447,7 @@ async function handleAdminUsage(url, env) {
            SUM(${COST_USD})  AS cost_usd,
            SUM(${COST_USD} * ${KRW_RATE}) AS cost_krw,
            SUM(CASE WHEN p.model IS NULL OR p.verified=0 THEN e.images ELSE 0 END) AS unpriced,
+           SUM(CASE WHEN p.mode='credit' THEN e.credits_null ELSE 0 END) AS no_credit,
            MAX(e.first_name) AS first_name,
            SUM(CASE WHEN e.failed = 1 THEN e.rows_n ELSE 0 END) AS failed_n,
            SUM(CASE WHEN e.failed = 1 THEN ${COST_USD} ELSE 0 END) AS failed_usd,
@@ -2389,7 +2458,7 @@ async function handleAdminUsage(url, env) {
     GROUP BY e.k, e.day`;
   const r = await env.USAGE_DB.prepare(sql).bind(from, to).all();
 
-  const SUMS = ["rows_n", "images", "out_tokens", "cost_usd", "cost_krw", "unpriced",
+  const SUMS = ["rows_n", "images", "out_tokens", "cost_usd", "cost_krw", "unpriced", "no_credit",
                 "failed_n", "failed_usd", "failed_krw"];
   const byK = new Map(), byDay = new Map();
   for (const x of (r.results || [])) {
@@ -2418,6 +2487,7 @@ async function handleAdminUsage(url, env) {
   const totalKrw = rows.reduce((a, x) => a + (x.cost_krw || 0), 0);
   const imgs = rows.reduce((a, x) => a + (x.images || 0), 0);
   const unpriced = rows.reduce((a, x) => a + (x.unpriced || 0), 0);
+  const noCredit = rows.reduce((a, x) => a + (x.no_credit || 0), 0);
   const failedN = rows.reduce((a, x) => a + (x.failed_n || 0), 0);
   const failedUsd = rows.reduce((a, x) => a + (x.failed_usd || 0), 0);
   const failedKrw = rows.reduce((a, x) => a + (x.failed_krw || 0), 0);
@@ -2450,7 +2520,7 @@ async function handleAdminUsage(url, env) {
   return {
     ok: true, group_by: key, from, to, status,
     total_cost_usd: total, total_cost_krw: totalKrw,
-    total_images: imgs, unpriced_images: unpriced,
+    total_images: imgs, unpriced_images: unpriced, no_credit_rows: noCredit,
     failed_attempts: failedN, failed_cost_usd: failedUsd, failed_cost_krw: failedKrw,
     usd_krw: fx ? fx.usd_krw : 0, fx_day: fx ? fx.day : null,
     days,
@@ -2540,6 +2610,14 @@ export default {
       if (!g.ok) return json({ ok: false, error: g.error }, g.status);
       const r = await handleUsage(request, env, g.rec);
       return json(r.b, r.st);
+    }
+    // 공개 비용 페이지용 하루 합계. 관리자 키와 다른 자기 키로만 열리고, 그 키로 /admin/ 은 못 연다.
+    if (path === "/tracker/usage" && request.method === "GET") {
+      const want = clean(env.TRACKER_KEY);
+      if (!want || !timingSafeEqual(request.headers.get("X-Tracker-Key") || "", want)) {
+        return json({ ok: false, error: "unauthorized" }, 401);
+      }
+      return handleTrackerUsage(url, env);
     }
     // 페이지 자체는 키 없이 내려준다 — 안에서 키를 물어보고, 데이터 요청마다
     // 헤더로 검사한다. 주소창으로는 헤더를 붙일 수 없기 때문.

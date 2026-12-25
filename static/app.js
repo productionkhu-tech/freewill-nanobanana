@@ -1272,7 +1272,7 @@ const MODEL_SPECS = {
     counts: ["1","2","3","4","5","6","7","8","9","10"],
     showQuality: false,
     defaultAspect: "16:9", defaultResolution: "1K",
-    hint: "Lite: ultra-fast & low-cost. 1K only (2K/4K unsupported).",
+    hint: "Lite — thinking high, low-cost. 1K only (2K/4K unsupported).",
     refLimit: 14,
     refHint: "3rd-gen models support up to 14 reference images.",
   },
@@ -1464,7 +1464,7 @@ const MODEL_SPECS = {
     showQuality: true,
     qualities: ["low","medium","high"],
     showBackground: true,
-    defaultAspect: "16:9", defaultResolution: "2K", startResolution: "2K", defaultQuality: "medium",
+    defaultAspect: "16:9", defaultResolution: "2K", startResolution: "2K", defaultQuality: "high",
     hint: "Ideogram 4.6 — 글자가 들어가는 포스터·로고용, 4K까지. 배경을 투명하게 받을 수 있어요.",
     refLimit: 5,
     refHint: "5장까지. 프롬프트에서 [Image N]으로 가리킬 수 있어요.",
@@ -2647,7 +2647,7 @@ function openModelPrefs() {
       qSel.appendChild(o);
     } else {
       const oTop = document.createElement("option");
-      oTop.value = ""; oTop.textContent = `${spec.vendor ? "기본" : "최대"} (${spec.defaultQuality})`;
+      oTop.value = ""; oTop.textContent = `최대 (${spec.defaultQuality})`;
       qSel.appendChild(oTop);
       qList.forEach(q => {
         const o = document.createElement("option");

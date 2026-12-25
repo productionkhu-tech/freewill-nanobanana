@@ -71,7 +71,7 @@ MODELS = {
         "qualities": [], "refs": 10, "svg": True, "opts": _RECRAFT_OPTS},
     "ideogram-4-6": {
         "vendor": "ideogram", "aspects": _ASPECTS, "resolutions": ["1K", "2K", "4K"], "start_resolution": "2K",
-        "qualities": ["low", "medium", "high"], "start_quality": "medium", "refs": 5, "source": True,
+        "qualities": ["low", "medium", "high"], "start_quality": "high", "refs": 5, "source": True,
         "transparent": True,
         "custom": {"align": 32, "min_px": 65_536, "max_px": 16_777_216, "min_side": 256, "max_side": 8192, "ratio": 6},
         "opts": ("magic_prompt",)},

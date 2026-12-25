@@ -49,6 +49,10 @@ check("NB3 refuses a GPT-only ratio", not A._gemini_aspect_ok(NB3, "9:21"))
 st = A.current_project()
 tc = st.get_default_thinking_config(NB3)
 check("NB3 thinks at high (like 2.1)", tc is not None and str(tc.thinking_level).upper().endswith("HIGH"), tc)
+for _m in A._GEMINI_IMAGE_SIZES:
+    if _m not in (PRO, "gemini-2.5-flash-image"):      # these two have no level to pick
+        _t = st.get_default_thinking_config(_m)
+        check("%s thinks at high, not the API's lower default" % _m, _t is not None and str(_t.thinking_level).upper().endswith("HIGH"), _t)
 check("Pro still sends no thinking config", st.get_default_thinking_config(PRO) is None)
 check("NB3 takes the transparent box; 2.1 does not",
       NB3 in A.BG_TRANSPARENT_MODEL_IDS and NB21 not in A.BG_TRANSPARENT_MODEL_IDS)

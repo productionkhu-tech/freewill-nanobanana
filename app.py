@@ -2996,9 +2996,10 @@ class AppState:
         # in from a stale snapshot — _normalize_model_name handles new sets,
         # but in-flight jobs queued before this build's restart might carry
         # the old name.
-        # Nano Banana 2.1 · 3 도 high 로 고정한다(둘 다 API 기본값은 medium).
-        if _normalize_model_name(model) not in ("gemini-3.1-flash-image", "gemini-nano-banana-2.1",
-                                                "gemini-nano-banana-3"):
+        # Nano Banana 2.1 · 3 도 high 로 고정한다(둘 다 API 기본값은 medium). 3.1 Flash 와 Lite 는 안 보내면 minimal 이다.
+        # 창에 칸이 없는 값이라 여기서 빠지면 아무도 모르게 낮은 단계로 나간다. 3 Pro 는 단계를 고를 수 없다.
+        if _normalize_model_name(model) not in ("gemini-3.1-flash-image", "gemini-3.1-flash-lite-image",
+                                                "gemini-nano-banana-2.1", "gemini-nano-banana-3"):
             return None
         try:
             return types.ThinkingConfig(thinking_level="high")

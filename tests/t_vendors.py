@@ -383,7 +383,7 @@ co.reset(); V._quotes.clear()
 r = one(IDEO)
 b = [c for c in co.calls("/v2/image/generate/ideogram-4-6", dry=False)]
 check("Ideogram: exactly the documented fields", b[0].body == {
-    "prompt": "a red apple", "size": "2624x1472", "quality": "medium", "background": "auto", "magic_prompt": "off", "async": True, "seed": 7}, b[0].body)
+    "prompt": "a red apple", "size": "2624x1472", "quality": "high", "background": "auto", "magic_prompt": "off", "async": True, "seed": 7}, b[0].body)
 check("Ideogram: a picture, 6 cents from its own price check", r["status"] == "success" and credits(r) == 6.0
       and b[0].headers.get("api-key") == KEYS["ideogram"], r)
 one(IDEO); one(IDEO, aspect="1:1")
@@ -405,7 +405,7 @@ check("Ideogram with references: a form with both pictures", imgs == [(500, 400)
 w, h = map(int, text["size"].split("x"))
 check("Ideogram 1K auto follows the first reference within the 1K price", w % 32 == 0 and h % 32 == 0 and w * h <= 1024 * 1024 and abs(w / h - 1.25) < 0.05, text["size"])
 check("Ideogram: names them as image 1 / image 2, transparent, prompt help on", text == {
-    "prompt": "put image 2 on image 1", "size": text["size"], "quality": "medium", "background": "transparent", "magic_prompt": "on",
+    "prompt": "put image 2 on image 1", "size": text["size"], "quality": "high", "background": "transparent", "magic_prompt": "on",
     "async": "true", "seed": "7"}, text)
 q = co.calls("/v2/image/generate/ideogram-4-6", dry=True)[0]
 check("Ideogram: the price check is made with a picture too", q.headers["content-type"].startswith("multipart/") and b"1024x1024" in q.raw)
@@ -638,7 +638,7 @@ r, new = run_window(model=IDEO, aspect="16:9", resolution="source", quality="max
 it = new[0] if new else {}
 check("window: 원본 크기 -> the card shows the real pixels, no ratio", it.get("resolution") == "64×36" and it.get("aspect") == "", (r, it.get("resolution"), it.get("aspect")))
 raw = co.calls("/v2/image/generate/ideogram-4-6", dry=False)[0].raw
-check("window: a Quality this model lacks -> its start value, as the menu shows", b'name="quality"\r\n\r\nmedium' in raw and b'name="size"\r\n\r\nsource' in raw)
+check("window: a Quality this model lacks -> its start value, as the menu shows", b'name="quality"\r\n\r\nhigh' in raw and b'name="size"\r\n\r\nsource' in raw)
 st.model_prefs = dict(st.model_prefs or {}, keep_panel=True)
 co.reset()
 run_window(model=IDEO, aspect="16:9", resolution="1K", quality="max")
@@ -685,7 +685,8 @@ for s, field, allowed in ((dict(model=FLUX, resolution="8K"), "resolution", ["1K
     check("agent: %s is refused, not changed" % s, r.get("ok") is False and r.get("error") == "bad_" + field and r.get("allowed") == allowed, r)
 r = agent(model=IDEO)
 check("agent: left out = the model's own start", r.get("ok") and not r["ignored"] and (r["quality"], r["resolution"], r["aspect"])
-      == ("medium", "2K", "auto"), r)
+      == ("high", "2K", "auto"), r)
+check("every model with a Quality starts at its top (user 2026-12-25)", all(s["start_quality"] == s["qualities"][-1] for s in V.MODELS.values() if s["qualities"]))
 r = agent(model=REC, colors=["#ff0000"], background_color="#FFF000", style_match="precise", refs=[ref])
 check("agent: Recraft's settings are taken", r.get("ok") and not r["ignored"] and len(r["sends"]["body"]["controls"]) == 2, r)
 r = agent(model=REC, style_match="precise")

@@ -280,7 +280,7 @@ class Refused(Exception):
 
 
 # Thinking: the window sends high on these models directly (app get_default_thinking_config) - same on Atlas.
-_THINK_HIGH = ("gemini-3.1-flash-image", "gemini-nano-banana-2.1", "gemini-nano-banana-3")
+_THINK_HIGH = ("gemini-3.1-flash-image", "gemini-3.1-flash-lite-image", "gemini-nano-banana-2.1", "gemini-nano-banana-3")
 _QUALITY_RANK = {"low": 0, "medium": 1, "high": 2, "xhigh": 3, "max": 4}
 
 

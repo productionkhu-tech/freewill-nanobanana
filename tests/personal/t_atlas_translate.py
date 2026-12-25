@@ -48,6 +48,8 @@ check("seedream 5.0 pro edit: refs in `images`, no background sent", t["ref_fiel
 t = atlas.translate(cat, "gemini-nano-banana-2.1", aspect="16:9", resolution="4K")
 check("NB 2.1 t2i", t["body"] == {"aspect_ratio": "16:9", "resolution": "4k", "thinking_level": "high"}
       and t["atlas_model"] == "google/nano-banana-2.1/text-to-image" and t["size"] == "4K", t)
+t = atlas.translate(cat, "gemini-3.1-flash-lite-image", aspect="16:9", resolution="1K")
+check("NB2 Lite: Atlas's list has high, and high is sent", "high" in (models["google/nano-banana-2-lite/text-to-image"]["fields"]["thinking_level"]["enum"] or []) and t["body"].get("thinking_level") == "high", t["body"])
 t = atlas.translate(cat, "gemini-3-pro-image", aspect="16:9", resolution="2K", has_refs=True)
 check("nano banana pro edit: png asked, refs in `images`, no thinking", t["body"].get("output_format") == "png"
       and t["ref_field"] == "images" and "thinking_level" not in t["body"], t)

@@ -17,6 +17,8 @@ import time
 import urllib.error
 import urllib.request
 
+import vendors as _vend
+
 # ------------------------------------------------------------------ the model map (the part we decide)
 # app model id -> Atlas ids (text-to-image, edit = with references) and how its values are written.
 # Nano Banana 3 is not on Atlas yet (2026-12-09 "Coming Soon"): the expected ids are registered so it opens
@@ -124,7 +126,7 @@ def fetch_catalog(timeout=TIMEOUT_S):
 
     def one(mid):
         url = listed[mid]
-        if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+        if not isinstance(url, str) or not _vend.result_url_ok(url, api_base()):
             return mid, {"broken": True}
         try:
             f = _fields(_get_json(url, timeout))
@@ -496,7 +498,7 @@ def _kind_for(status):
         return "auth"
     if status == 402:
         return "balance"
-    if status in _REFUSED_STATUS or (400 <= status < 500):
+    if status in _REFUSED_STATUS or (300 <= status < 500):       # 3xx: _open_keyed does not follow, nothing was made
         return "refused"
     return "maybe_billed"
 
@@ -514,7 +516,7 @@ def submit(key, body, timeout=60):
     req = urllib.request.Request(api_base() + "/api/v1/model/generateImage", method="POST", data=data,
                                  headers=_headers(key, True))
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with _vend._open_keyed(req, timeout) as r:            # the key stays with Atlas: no redirects
             rid = r.headers.get("X-Request-ID")
             raw = r.read()
     except urllib.error.HTTPError as e:
@@ -561,7 +563,7 @@ def wait(key, pid, should_cancel=lambda: False, max_s=600, sleep=time.sleep, clo
             raise AtlasError("lost_result", "still not finished after %d s (job %s)" % (max_s, pid))
         try:
             req = urllib.request.Request(url, headers=_headers(key))
-            with urllib.request.urlopen(req, timeout=30) as r:
+            with _vend._open_keyed(req, 30) as r:
                 obj = json.loads(r.read() or b"{}")
         except urllib.error.HTTPError as e:
             if e.code == 401:
@@ -619,7 +621,7 @@ def upload(key, data_url, timeout=120):
     h["Content-Type"] = "multipart/form-data; boundary=" + boundary
     req = urllib.request.Request(api_base() + "/api/v1/model/uploadMedia", method="POST", data=body, headers=h)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with _vend._open_keyed(req, timeout) as r:
             obj = json.loads(r.read() or b"{}")
     except urllib.error.HTTPError as e:
         try:
@@ -646,9 +648,10 @@ def download(url, tries=3, timeout=120, sleep=time.sleep):
     last = None
     for i in range(tries):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": _UA})
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                return r.read()
+            return _vend.open_result(url, timeout, api_base())
+        except ValueError as e:         # an address that is not allowed, or too large: the same next time
+            last = e
+            break
         except Exception as e:
             last = e
             sleep(2 * (i + 1))
@@ -659,7 +662,7 @@ def check_key(key, timeout=15):
     """Free: the balance call. ("ok"|"invalid"|"unknown", reason)."""
     req = urllib.request.Request(api_base() + "/public/v1/balance", headers=_headers(key))
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with _vend._open_keyed(req, timeout) as r:
             json.loads(r.read() or b"{}")
             return "ok", ""
     except urllib.error.HTTPError as e:

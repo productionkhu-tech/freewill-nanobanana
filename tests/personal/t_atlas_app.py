@@ -30,15 +30,15 @@ fake.routes[("GET", "/public/v1/balance")] = lambda req: (
 os.environ["NANOBANANA_TEST_ATLAS_BASE"] = fake.base
 
 opened = []
-_real_urlopen = urllib.request.urlopen
+_real_open = urllib.request.OpenerDirector.open      # urlopen and every opener of our own (no redirects) end here
 
 
-def _spy(req, *a, **k):
+def _spy(self, req, *a, **k):
     opened.append(req.full_url if hasattr(req, "full_url") else str(req))
-    return _real_urlopen(req, *a, **k)
+    return _real_open(self, req, *a, **k)
 
 
-urllib.request.urlopen = _spy
+urllib.request.OpenerDirector.open = _spy
 
 import app as A  # noqa: E402
 import personal_keys as PK  # noqa: E402

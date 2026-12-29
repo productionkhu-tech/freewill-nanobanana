@@ -290,6 +290,36 @@ _force_close = False
 _window = None
 
 
+def _slow_start_trace(after_s=15):
+    """A start that hangs left nothing to look at (2026-12-29: 30 s without CPU while loading the app, then it gave
+    up; the next start was fine). When it takes longer than after_s, write where every thread stands into
+    slow_start.txt in the data folder. Returns the function to call once the server answers."""
+    try:
+        import faulthandler
+        folder = os.environ.get("NANOBANANA_DATA_DIR") or os.path.join(os.path.expanduser("~"), _ed.DATA_DIRNAME)
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, "slow_start.new")
+        f = open(path, "w", encoding="utf-8")
+        f.write(time.strftime("%Y-%m-%d %H:%M:%S") + "\n")
+        f.flush()
+        head = os.path.getsize(path)
+        faulthandler.dump_traceback_later(after_s, repeat=True, file=f)
+    except Exception:
+        return lambda: None
+
+    def finish():
+        try:
+            faulthandler.cancel_dump_traceback_later()
+            f.close()
+            if os.path.getsize(path) > head:
+                os.replace(path, os.path.join(folder, "slow_start.txt"))
+            else:
+                os.remove(path)
+        except Exception:
+            pass
+    return finish
+
+
 def is_port_in_use(port):
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -574,9 +604,12 @@ def check_webview2_installed():
         return True  # if we can't tell, assume OK
 
 
-def wait_for_server(host, port, timeout=30):
+def wait_for_server(host, port, timeout=30, alive=None):
+    """alive: tells whether the server thread still runs - once it has died there is nothing to wait for."""
     start = time.time()
     while time.time() - start < timeout:
+        if alive is not None and not alive():
+            return False
         try:
             with socket.create_connection((host, port), timeout=1):
                 return True
@@ -1087,11 +1120,17 @@ def main():
 
     # Start Flask server
     print(f"  Starting server on {APP_URL}")
-    threading.Thread(target=start_flask_server, args=(PORT,), daemon=True).start()
+    trace_done = _slow_start_trace()
+    server = threading.Thread(target=start_flask_server, args=(PORT,), daemon=True)
+    server.start()
 
     print("  Waiting for server...")
-    if not wait_for_server("127.0.0.1", PORT, timeout=15):
-        show_error_and_exit(_ed.APP_TITLE, "서버가 시작되지 않았습니다.")
+    # 60 s, not 15: on a slow or busy PC loading alone can take longer than 15 s, and giving up looked like
+    # "the app does not start" (2026-12-29).
+    ready = wait_for_server("127.0.0.1", PORT, timeout=60, alive=server.is_alive)
+    trace_done()
+    if not ready:
+        show_error_and_exit(_ed.APP_TITLE, "앱을 시작하지 못했습니다. 잠시 뒤 다시 켜 주세요.")
     print("  Server ready!")
 
     print("  Opening window...")

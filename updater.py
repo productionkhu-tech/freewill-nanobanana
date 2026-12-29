@@ -276,7 +276,10 @@ def _find_release_assets(version_tag):
         sha_url = f"https://github.com/{REPO}/releases/download/{version_tag}/{sha_name}"
     # Fetch sidecar sha256 file if present
     remote_sha = ""
-    if sha_url:
+    for wait_s in (0, 2, 5):            # without this value the update is not installed, so one hiccup must not decide it
+        if remote_sha or inline_sha or not sha_url:
+            break
+        time.sleep(wait_s)
         try:
             with urllib.request.urlopen(
                 urllib.request.Request(sha_url, headers={"User-Agent": "NanoBanana-Updater"}),
@@ -401,6 +404,10 @@ def apply_update_and_relaunch(version_tag, on_progress=None):
     url, expected_sha = _find_release_assets(version_tag)
     if not url:
         raise RuntimeError(f"No {asset_names()[0]} asset found for {version_tag}")
+    if not expected_sha:
+        # Without the value to compare with, the file is not installed - so it is not fetched either. Nothing is
+        # wrong with this PC: the caller says "next time" and gives the attempt back.
+        raise UpdateNotReady("no sha256 to check the download against")
 
     new_exe_path = temp_names(exe_dir)[0]
     print(f"  Downloading {version_tag} EXE...")
@@ -410,15 +417,14 @@ def apply_update_and_relaunch(version_tag, on_progress=None):
         try: os.remove(new_exe_path)
         except Exception: pass
         raise RuntimeError(f"Downloaded file too small ({size} bytes)")
-    if expected_sha:
-        got_sha = _sha256_of(new_exe_path)
-        if got_sha.lower() != expected_sha.lower():
-            try: os.remove(new_exe_path)
-            except Exception: pass
-            raise RuntimeError(
-                f"Hash mismatch: expected {expected_sha[:12]}..., got {got_sha[:12]}..."
-            )
-        print(f"  SHA256 verified")
+    got_sha = _sha256_of(new_exe_path)
+    if got_sha.lower() != expected_sha.lower():
+        try: os.remove(new_exe_path)
+        except Exception: pass
+        raise RuntimeError(
+            f"Hash mismatch: expected {expected_sha[:12]}..., got {got_sha[:12]}..."
+        )
+    print(f"  SHA256 verified")
     print(f"  Downloaded {size/1024/1024:.1f} MB")
 
     # Spawn the fresh EXE in --updater mode. Its own bootloader extracts

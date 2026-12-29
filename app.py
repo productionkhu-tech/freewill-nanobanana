@@ -32,6 +32,7 @@ from google import genai
 from google.genai import types
 
 import nb_gateway as _nbgw
+import netpath as _net   # which network paths may be touched at all
 import edition as _ed   # company app or personal edition - every per-edition name lives there
 import vendors as _vend # FLUX, Recraft, Ideogram, Muse: what each takes, building a request, sending it (company edition)
 
@@ -2141,6 +2142,79 @@ class AppState:
         ok, _reason = self.add_ref_image_ex(filepath, pinned=pinned, slot=slot)
         return ok
 
+    # What a project file named on a server outside this network (netpath.py): not opened, but kept, so that saving
+    # writes it back and "I know that server" can still bring it in. {} = nothing.
+    _aside = {}
+
+    def aside_hosts(self):
+        """Servers of the set-aside entries that the user has not said yes to."""
+        o = self._aside
+        paths = [o.get("output_dir")] + [r[1] for r in o.get("refs", [])] + [i.get("filepath") for i in o.get("items", [])]
+        return sorted({_net.host_of(p) for p in paths if _net.is_outside(p)})
+
+    def bring_in_aside(self):
+        """The user knows those servers: bring the entries in. What is not there right now stays set aside.
+        Returns how many came in."""
+        self.ensure_refs_loaded()
+        o, self._aside = self._aside, {}
+        if not o:
+            return 0
+        was_dirty = self.project_dirty
+        n = 0
+        if o.get("output_dir"):
+            if self.output_dir == o.get("output_now"):
+                self.output_dir = o["output_dir"]
+        refs_left = []
+        for slot, rp, pin in o.get("refs", []):
+            taken = slot < len(self.ref_images) and self.ref_images[slot] is not None
+            if os.path.exists(rp) and self.add_ref_image(rp, pinned=pin, slot=None if taken else slot):
+                n += 1
+            else:
+                refs_left.append((slot, rp, pin))
+        items_left = []
+        for si in o.get("items", []):
+            fp = si.get("filepath")
+            if fp in self.gallery_items:
+                continue
+            if not os.path.exists(fp):
+                items_left.append(si)
+                continue
+            with self.gallery_lock:
+                self._restore_item(si)
+                self.gallery_rev = getattr(self, "gallery_rev", 0) + 1
+            n += 1
+        if refs_left or items_left:
+            self._aside = {"refs": refs_left, "items": items_left}
+        self.project_dirty = was_dirty
+        return n
+
+    def _restore_item(self, si):
+        """One gallery card from a project file."""
+        fp = si.get("filepath")
+        self.gallery_order_counter = min(self.gallery_order_counter, si.get("order", 0)) - 1
+        self.gallery_items[fp] = {
+            "filepath": fp,
+            "prompt": si.get("prompt", ""),
+            "order": si.get("order", 0),
+            "visible": True,
+            "resolution": si.get("resolution", ""),
+            "aspect": si.get("aspect", ""),
+            "elapsed_sec": float(si.get("elapsed_sec", 0)),
+            "api_used": si.get("api_used", ""),
+            "generated_at": si.get("generated_at", ""),
+            "favorite": bool(si.get("favorite")),
+            "generation_settings": dict(si.get("generation_settings", {})),
+        }
+        if si.get("favorite"):
+            self.favorites.add(fp)
+        if fp not in self.generated_paths:
+            self.generated_paths.append(fp)
+
+    def _log_outside(self, paths):
+        """Say once per server why files on it were left alone (netpath.py)."""
+        for host in sorted({_net.host_of(p) for p in paths}):
+            self.log("Left alone: files on %s, a server outside this network" % host)
+
     def add_ref_image_ex(self, filepath, pinned=False, slot=None):
         """Add a ref image as a NEW slot at the end. A generic add never fills
         an existing hole — empty slots left by a delete are only filled by an
@@ -2163,6 +2237,9 @@ class AppState:
             if _is_svg_path(filepath):
                 self.log("SVG cannot be a reference")
                 return False, "svg"
+            if _net.is_outside(filepath):
+                self._log_outside([filepath])
+                return False, "outside"
             try:
                 with Image.open(filepath) as img:
                     # Preserve alpha — PNG logos/icons should stay as
@@ -2226,6 +2303,9 @@ class AppState:
         with self.ref_lock:
             if not (0 <= idx < len(self.ref_images)):
                 return False
+            if _net.is_outside(filepath):
+                self._log_outside([filepath])
+                return False
             try:
                 with Image.open(filepath) as img:
                     pil = _to_display_image(img)
@@ -2257,6 +2337,8 @@ class AppState:
         # Empty slots IN PLACE (no compaction) so surviving pinned refs keep
         # their slot numbers. Non-pinned slots become None; trailing holes
         # are trimmed.
+        if self._aside.get("refs"):
+            self._aside["refs"] = [r for r in self._aside["refs"] if preserve_pinned and r[2]]
         removed = []
         with self.ref_lock:
             for i in range(len(self.ref_images)):
@@ -2336,7 +2418,7 @@ class AppState:
             'set eof _h to 0\n'
             'write _d to _h\n'
             'close access _h\n'
-        ) % fp.replace('"', '\\"')
+        ) % _as_text(fp)
         import subprocess
         try:
             r = subprocess.run(["osascript", "-e", script],
@@ -2382,7 +2464,10 @@ class AppState:
         if isinstance(clip, list):
             added = 0
             for fp in clip:
-                if not isinstance(fp, str) or not os.path.exists(fp):
+                if not isinstance(fp, str):
+                    continue
+                _net.trust(fp)          # copied in Explorer by the user
+                if not os.path.exists(fp):
                     continue
                 ext = os.path.splitext(fp)[1].lower()
                 if ext not in {".png", ".jpg", ".jpeg", ".webp", ".bmp"}:
@@ -2558,6 +2643,20 @@ class AppState:
     def delete_gallery_item(self, filepath):
         if filepath in self.favorites:
             return False, "Unfavorite first", None
+        # Only a picture that is a card here. A project file can list any path as a card, and "delete" would have
+        # removed that file, whatever it was.
+        with self.gallery_lock:
+            known = filepath in self.gallery_items or filepath in self.generated_paths
+        if not known:
+            return False, "Not in this gallery", None
+        if os.path.splitext(str(filepath))[1].lower() not in GALLERY_EXTS:
+            with self.gallery_lock:
+                self.gallery_items.pop(filepath, None)
+                if filepath in self.generated_paths:
+                    self.generated_paths.remove(filepath)
+                self.gallery_rev = getattr(self, "gallery_rev", 0) + 1
+            self.project_dirty = True
+            return True, "Removed from the gallery (not a picture - the file was left alone)", {"removed_ref_idx": None}
         try:
             if os.path.exists(filepath):
                 os.remove(filepath)
@@ -2674,6 +2773,21 @@ class AppState:
                     key=lambda x: (x[1].get("order", 0), x[0]),
                 )
             ]
+        output_dir = self.output_dir
+        o = self._aside
+        if o:                       # set aside on load, not thrown away: back into the file as it was
+            if o.get("output_dir") and output_dir == o.get("output_now"):
+                output_dir = o["output_dir"]
+            for slot, rp, pin in o.get("refs", []):
+                current_ref_paths += [None] * (slot + 1 - len(current_ref_paths))
+                if current_ref_paths[slot] is None:
+                    current_ref_paths[slot] = rp
+                else:
+                    current_ref_paths.append(rp)
+                if pin:
+                    pinned_ref_paths.append(rp)
+            here = {i["filepath"] for i in items}
+            items += [si for si in o.get("items", []) if si.get("filepath") not in here]
         # Snapshot logs under its lock. A project file keeps only ITS OWN
         # lines — the pane is shared, the saved history should not be.
         with self.log_lock:
@@ -2704,7 +2818,7 @@ class AppState:
                 "billing_team_id": self.billing_team_id,
                 "billing_project_id": self.billing_project_id,
                 "count": str(self.count),
-                "output_dir": self.output_dir,
+                "output_dir": output_dir,
                 "naming": self.get_naming_settings(),
                 "ref_paths": current_ref_paths,
                 "pinned_ref_paths": pinned_ref_paths,
@@ -2775,7 +2889,7 @@ class AppState:
         self._pending_refs = []
         was_dirty = self.project_dirty
         for slot, rp, pin in pending:
-            if rp and os.path.exists(rp):
+            if _net.exists(rp):
                 self.add_ref_image(rp, pinned=pin, slot=slot)
         # Loading what the file already said is not a user edit.
         self.project_dirty = was_dirty
@@ -2826,7 +2940,12 @@ class AppState:
             self.count = max(1, min(10, int(str(ui.get("count", self.count)).strip() or self.count)))
         except (TypeError, ValueError):
             self.count = self.count or 1
-        self.output_dir = ui.get("output_dir", self.output_dir)
+        self._aside = {}
+        aside = {"refs": [], "items": []}
+        if _net.is_outside(ui.get("output_dir")):
+            aside.update(output_dir=ui["output_dir"], output_now=self.output_dir)
+        else:
+            self.output_dir = ui.get("output_dir", self.output_dir)
         self.fixed_prompt = ui.get("fixed_prompt", "")
         self.prompt_sections = ui.get("prompt_sections", [ui.get("prompt", "")])
         if not self.prompt_sections:
@@ -2862,12 +2981,13 @@ class AppState:
             # load and do it on first use — ensure_refs_loaded() runs before
             # anything that actually reads pixels.
             self._pending_refs = [(slot, rp, rp in pinned)
-                                  for slot, rp in enumerate(ref_paths) if rp]
+                                  for slot, rp in enumerate(ref_paths) if rp and not _net.is_outside(rp)]
         else:
             self._pending_refs = []
             for slot, rp in enumerate(ref_paths):
-                if rp and os.path.exists(rp):
+                if _net.exists(rp):
                     self.add_ref_image(rp, pinned=rp in pinned, slot=slot)
+        aside["refs"] = [(slot, rp, rp in pinned) for slot, rp in enumerate(ref_paths) if _net.is_outside(rp)]
 
         # Clear and restore gallery (under the lock so /api/gallery polls
         # don't see half-cleared state)
@@ -2888,27 +3008,12 @@ class AppState:
         missing = 0
         for si in sorted(saved_items, key=lambda x: x.get("order", 0)):
             fp = si.get("filepath")
-            if not fp or not os.path.exists(fp):
+            if not _net.exists(fp):
+                if _net.is_outside(fp):
+                    aside["items"].append(si)
                 missing += 1
                 continue
-            self.gallery_order_counter = min(self.gallery_order_counter, si.get("order", 0)) - 1
-            self.gallery_items[fp] = {
-                "filepath": fp,
-                "prompt": si.get("prompt", ""),
-                "order": si.get("order", 0),
-                "visible": True,
-                "resolution": si.get("resolution", ""),
-                "aspect": si.get("aspect", ""),
-                "elapsed_sec": float(si.get("elapsed_sec", 0)),
-                "api_used": si.get("api_used", ""),
-                "generated_at": si.get("generated_at", ""),
-                "favorite": bool(si.get("favorite")),
-                "generation_settings": dict(si.get("generation_settings", {})),
-            }
-            if si.get("favorite"):
-                self.favorites.add(fp)
-            if fp not in self.generated_paths:
-                self.generated_paths.append(fp)
+            self._restore_item(si)
             restored += 1
 
         # Restore logs. The pane is app-wide, so a loaded project's history is
@@ -2928,6 +3033,10 @@ class AppState:
         self.current_project_path = filepath
         self.project_dirty = False
         self.log(f"Loaded project: {restored} images, {missing} missing")
+        if aside["refs"] or aside["items"] or aside.get("output_dir"):
+            self._aside = aside
+            self._log_outside([aside.get("output_dir")] * bool(aside.get("output_dir"))
+                              + [r[1] for r in aside["refs"]] + [i.get("filepath") for i in aside["items"]])
         return True, f"Loaded {restored} images"
 
     def get_recent_projects(self, limit=100):
@@ -2966,7 +3075,7 @@ class AppState:
                         "modified_at": os.path.getmtime(fp),
                         "prompt": sk["prompt"],
                         "image_count": sk["image_count"],
-                        "preview_path": next((x for x in sk["newest"] if os.path.exists(x)), ""),
+                        "preview_path": next((x for x in sk["newest"] if _net.exists(x)), ""),
                     })
                     continue
                 with open(fp, "r", encoding="utf-8") as f:
@@ -2977,7 +3086,7 @@ class AppState:
             items = data.get("gallery_items", [])
             preview = ""
             for it in sorted(items, key=lambda x: x.get("order", 0)):
-                if it.get("filepath") and os.path.exists(it["filepath"]):
+                if _net.exists(it.get("filepath")):
                     preview = it["filepath"]
                     break
             entries.append({
@@ -4333,8 +4442,25 @@ def window_url(path="/"):
     return base + "#nbt=" + CSRF_TOKEN if _ed.PERSONAL else base
 
 
+_OWN_HOST = re.compile(r"(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?")
+
+
+def _from_elsewhere():
+    """True for a request that a web site is behind.
+
+    The server listens on 127.0.0.1 only, but a site can point its own name at 127.0.0.1 (DNS rebinding): the browser
+    then treats this app as part of that site, hands it our page and the token in it, and from there it could make
+    pictures on the company's account and read or delete files. Such a request carries the site's name in Host. And
+    a picture address or a link on any page can call our GET routes: the browser marks those cross-site."""
+    if not _OWN_HOST.fullmatch((request.headers.get("Host") or "").lower()):
+        return True
+    return request.path.startswith("/api/") and request.headers.get("Sec-Fetch-Site", "").lower() == "cross-site"
+
+
 @app.before_request
 def _csrf_guard():
+    if _from_elsewhere():
+        return ("forbidden", 403)
     if _ed.PERSONAL:
         if not request.path.startswith("/api/") or request.path in _PERSONAL_OPEN_PATHS:
             return None
@@ -4361,6 +4487,9 @@ def add_no_cache(response):
     response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
     response.headers["Pragma"] = "no-cache"
     response.headers["Expires"] = "0"
+    # No other site may show this app inside its own page (a click there would be a click here).
+    response.headers["X-Frame-Options"] = "SAMEORIGIN"
+    response.headers.setdefault("Content-Security-Policy", "frame-ancestors 'self'")
     return response
 
 
@@ -4843,6 +4972,8 @@ def update_settings():
     if "custom_h" in d:
         state.custom_h = _safe_int(d.get("custom_h"), state.custom_h, lo=16, hi=99999)
     if "output_dir" in d and d["output_dir"]:
+        if str(d["output_dir"]) != state.output_dir:
+            _net.trust(str(d["output_dir"]))      # typed by the user (load_project never keeps an outside one)
         state.output_dir = str(d["output_dir"])
     if "naming_enabled" in d:
         state.naming_enabled = bool(d.get("naming_enabled"))
@@ -5143,6 +5274,7 @@ def browse_replace_ref():
             root.destroy()
         if not fp:
             return jsonify({"ok": False})
+        _net.trust(fp)
         # Delegate to the locked state method — avoids a second unlocked
         # code path that used to race with /api/refs concurrent reads.
         ok = state.replace_ref(idx, fp)
@@ -5161,6 +5293,7 @@ _REF_ADD_ERRORS = {
     "limit": "레퍼런스 개수가 가득 찼습니다",
     "unreadable": "이미지를 읽을 수 없습니다",
     "svg": "SVG는 레퍼런스로 쓸 수 없습니다 — PNG·GIF 이미지를 써 주세요",
+    "outside": "바깥 서버에 있는 파일이라 열지 않았습니다 — 아는 곳이면 내 PC 로 복사해 쓰세요",
 }
 
 
@@ -5168,6 +5301,8 @@ _REF_ADD_ERRORS = {
 def add_ref_path():
     d = request.get_json(silent=True) or {}
     fp = d.get("filepath", "")
+    if _net.is_outside(fp):
+        return jsonify({"ok": False, "error": _REF_ADD_ERRORS["outside"]})
     if not fp or not os.path.exists(fp):
         return jsonify({"ok": False, "error": "File not found"})
     ok, reason = state.add_ref_image_ex(fp)
@@ -5385,7 +5520,8 @@ def _is_path_allowed(fp):
     /api/gallery/thumb, which destroys perf once the gallery grows past a few
     hundred images.
     """
-    if not fp:
+    # Before realpath: that already opens the path, and this one comes straight from an address.
+    if not fp or _net.is_outside(fp):
         return False
     try:
         real = os.path.realpath(fp)
@@ -5462,6 +5598,9 @@ def serve_gallery_image():
     if not fp or not _is_path_allowed(fp):
         return "", 404
     return _send_gallery_file(fp)
+
+
+GALLERY_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".svg"}      # what a gallery card can be
 
 
 def _is_svg_path(fp):
@@ -5679,7 +5818,7 @@ def toggle_fav():
 def open_explorer():
     d = request.get_json(silent=True) or {}
     fp = d.get("filepath", "")
-    if not fp or not os.path.exists(fp):
+    if not _net.exists(fp):
         return jsonify({"ok": False})
     if sys.platform == "win32":
         # Popen(["explorer", "/select,", path]) is unreliable: the first call
@@ -5730,6 +5869,8 @@ def open_explorer():
 def use_as_ref():
     d = request.get_json(silent=True) or {}
     fp = d.get("filepath", "")
+    if _net.is_outside(fp):
+        return jsonify({"ok": False, "error": _REF_ADD_ERRORS["outside"]})
     if not fp or not os.path.exists(fp):
         return jsonify({"ok": False, "error": "File not found"})
     # Give the client a specific reason when the drop silently failed — the
@@ -5757,6 +5898,8 @@ def replace_ref_from_path(idx):
     a gallery item dragged onto the cell). JSON body: {filepath}."""
     d = request.get_json(silent=True) or {}
     fp = d.get("filepath", "")
+    if _net.is_outside(fp):
+        return jsonify({"ok": False, "error": _REF_ADD_ERRORS["outside"]})
     if not fp or not os.path.exists(fp):
         return jsonify({"ok": False, "error": "File not found"})
     if _is_svg_path(fp):
@@ -5809,7 +5952,8 @@ def load_setup():
         state.gif_size, state.gif_frames, state.gif_frame_ms = gif_clamp(
             saved.get("gif_size"), saved.get("gif_frames"), saved.get("gif_frame_ms"))
     state.count = int(saved.get("count", 1))
-    state.output_dir = saved.get("output_dir", state.output_dir)
+    if not _net.is_outside(saved.get("output_dir")):
+        state.output_dir = saved.get("output_dir", state.output_dir)
 
     naming = saved.get("naming", {})
     state.naming_enabled = bool(naming.get("enabled"))
@@ -5834,7 +5978,7 @@ def load_setup():
         if not rp or rp in buffered:
             continue
         try:
-            if os.path.isfile(rp):
+            if _net.exists(rp) and os.path.isfile(rp):
                 with open(rp, "rb") as f:
                     buffered[rp] = f.read()
         except Exception:
@@ -5857,7 +6001,7 @@ def load_setup():
             pass
 
     for slot, rp in enumerate(ref_paths):
-        if rp and os.path.exists(rp):
+        if _net.exists(rp):
             state.add_ref_image(rp, pinned=rp in pinned, slot=slot)
 
     state.fixed_prompt = saved.get("fixed_prompt", "")
@@ -6461,6 +6605,8 @@ def _agent_refs(p, model, paths, encode=True):
     for i, fp in enumerate(paths):
         fp = str(fp or "")
         try:
+            if _net.is_outside(fp):
+                raise OSError("a server outside this network")
             with Image.open(fp) as img:
                 pil = _to_display_image(img)
         except Exception as e:
@@ -7287,6 +7433,8 @@ def api_projects_open():
     """Open a saved project file in a NEW tab (or focus it if already open)."""
     d = request.get_json(silent=True) or {}
     fp = d.get("filepath", "")
+    if _net.is_outside(fp):
+        return jsonify({"ok": False, "error": "바깥 서버에 있는 파일입니다 — '열기'의 파일 찾기로 직접 골라 주세요"})
     if not fp or not os.path.isfile(fp):
         return jsonify({"ok": False, "error": "File not found"})
     exist = _find_project_by_path(fp)
@@ -7357,6 +7505,25 @@ def api_projects_color():
         proj.tab_color = name
         proj.project_dirty = True     # 색은 프로젝트 파일에 저장되는 정보
     return jsonify({"ok": True, "color": name, "hex": _TAB_COLORS[name]})
+
+
+@app.route("/api/projects/outside", methods=["GET", "POST"])
+def api_projects_outside():
+    """GET: servers outside this network that this tab's project file names, not opened yet. POST: the user knows
+    them - remember them and bring the files in."""
+    d = (request.get_json(silent=True) or {}) if request.method == "POST" else request.args
+    proj = _project_strict(d.get("pid") or shared.active_pid)
+    if not proj:
+        return _no_such_tab()
+    hosts = proj.aside_hosts()
+    if request.method == "GET":
+        return jsonify({"ok": True, "hosts": hosts})
+    want = d.get("hosts")
+    if not isinstance(want, list) or sorted(str(h) for h in want) != hosts:
+        return jsonify({"ok": False, "error": "목록이 바뀌었습니다 — 다시 확인해 주세요"})       # yes only to what was shown
+    for h in hosts:
+        _net.trust("\\\\" + h + "\\x")
+    return jsonify({"ok": True, "added": proj.bring_in_aside()})
 
 
 @app.route("/api/projects/colors")
@@ -7548,6 +7715,9 @@ def save_project():
     name = _sanitize_project_name(d.get("name", ""))
     strategy = (d.get("strategy") or "").lower()  # "", "overwrite", "suffix"
 
+    # A project is a .json file. Without this the route could overwrite any file this account can write.
+    if fp and (not str(fp).lower().endswith(".json") or _net.is_outside(fp)):
+        return jsonify({"ok": False, "error": "프로젝트는 .json 파일로만 저장할 수 있습니다"})
     if not fp:
         save_dir = state.get_project_save_dir()
         os.makedirs(save_dir, exist_ok=True)
@@ -7610,7 +7780,7 @@ def save_project():
 def load_project():
     d = request.get_json(silent=True) or {}
     fp = d.get("filepath", "")
-    if not fp:
+    if not fp or _net.is_outside(fp):
         return jsonify({"ok": False, "error": "No filepath"})
     ok, msg = state.load_project(fp)
     if ok:
@@ -7657,6 +7827,12 @@ def upload_project():
 
 
 # --- File dialog helper: force to foreground on Windows ---
+def _as_text(s):
+    """A value inside an AppleScript "..." literal. Both the backslash and the quote: with only the quote escaped, a
+    folder named with a backslash before a quote closed the text and the rest ran as a command."""
+    return str(s).replace("\\", "\\\\").replace('"', '\\"')
+
+
 def _osascript(script):
     """Run an AppleScript and return its stdout, "" if the user cancelled.
 
@@ -7677,30 +7853,30 @@ def _osascript(script):
 
 
 def _mac_pick_folder(title, initial):
-    loc = f'default location POSIX file "{initial}" ' if initial and os.path.isdir(initial) else ""
+    loc = f'default location POSIX file "{_as_text(initial)}" ' if initial and os.path.isdir(initial) else ""
     return _osascript(
-        f'POSIX path of (choose folder with prompt "{title}" {loc})')
+        f'POSIX path of (choose folder with prompt "{_as_text(title)}" {loc})')
 
 
 def _mac_pick_file(title, initial, of_type=None):
-    loc = f'default location POSIX file "{initial}" ' if initial and os.path.isdir(initial) else ""
+    loc = f'default location POSIX file "{_as_text(initial)}" ' if initial and os.path.isdir(initial) else ""
     types = ""
     if of_type:
         joined = ", ".join(f'"{t}"' for t in of_type)
         types = f'of type {{{joined}}} '
     return _osascript(
-        f'POSIX path of (choose file with prompt "{title}" {types}{loc})')
+        f'POSIX path of (choose file with prompt "{_as_text(title)}" {types}{loc})')
 
 
 def _mac_pick_files(title, initial, of_type=None):
-    loc = f'default location POSIX file "{initial}" ' if initial and os.path.isdir(initial) else ""
+    loc = f'default location POSIX file "{_as_text(initial)}" ' if initial and os.path.isdir(initial) else ""
     types = ""
     if of_type:
         joined = ", ".join(f'"{t}"' for t in of_type)
         types = f'of type {{{joined}}} '
     out = _osascript(
         'set _out to ""\n'
-        f'repeat with f in (choose file with prompt "{title}" {types}{loc}with multiple selections allowed)\n'
+        f'repeat with f in (choose file with prompt "{_as_text(title)}" {types}{loc}with multiple selections allowed)\n'
         '  set _out to _out & POSIX path of f & linefeed\n'
         'end repeat\n'
         'return _out')
@@ -7708,10 +7884,10 @@ def _mac_pick_files(title, initial, of_type=None):
 
 
 def _mac_save_file(title, initial, default_name):
-    loc = f'default location POSIX file "{initial}" ' if initial and os.path.isdir(initial) else ""
+    loc = f'default location POSIX file "{_as_text(initial)}" ' if initial and os.path.isdir(initial) else ""
     return _osascript(
-        f'POSIX path of (choose file name with prompt "{title}" '
-        f'default name "{default_name}" {loc})')
+        f'POSIX path of (choose file name with prompt "{_as_text(title)}" '
+        f'default name "{_as_text(default_name)}" {loc})')
 
 
 def _make_dialog_root():
@@ -7746,6 +7922,7 @@ def browse_folder():
             folder = filedialog.askdirectory(parent=root, title="Select Output Folder", initialdir=initial)
             root.destroy()
         if folder:
+            _net.trust(folder)
             state.output_dir = folder
             state.project_dirty = True
             return jsonify({"ok": True, "folder": folder})
@@ -7773,6 +7950,7 @@ def browse_files():
             root.destroy()
         added = 0
         for p in paths:
+            _net.trust(p)
             if state.add_ref_image(p):
                 added += 1
         return jsonify({"ok": True, "added": added})
@@ -7806,6 +7984,7 @@ def browse_project():
         # in front of them; the client passes this path to
         # /api/projects/open, which gives it its own tab.
         if fp:
+            _net.trust(fp)
             return jsonify({"ok": True, "filepath": fp})
         return jsonify({"ok": False})
     except Exception as e:
@@ -7834,6 +8013,7 @@ def save_project_as():
             )
             root.destroy()
         if fp:
+            _net.trust(fp)
             state.save_project(fp)
             state.log(f"Project saved: {os.path.basename(fp)}")
             return jsonify({"ok": True, "filepath": fp})
@@ -8466,7 +8646,7 @@ def _clipboard_put_pil(pil):
         try:
             _to_display_image(pil).save(tmp, "PNG")   # alpha survives on mac
             script = ('set the clipboard to (read (POSIX file "%s") as «class PNGf»)'
-                      % tmp.replace('"', '\\"'))
+                      % _as_text(tmp))
             r = subprocess.run(["osascript", "-e", script],
                                capture_output=True, text=True, timeout=30)
         except Exception as e:
@@ -8581,6 +8761,8 @@ def _clipboard_put_pil(pil):
 def copy_to_clipboard():
     d = request.get_json(silent=True) or {}
     fp = d.get("filepath", "")
+    if _net.is_outside(fp):
+        return jsonify({"ok": False, "error": _REF_ADD_ERRORS["outside"]})
     if not fp or not os.path.exists(fp):
         return jsonify({"ok": False, "error": "File not found"})
     if _is_svg_path(fp):
@@ -8658,6 +8840,22 @@ def _probe_session_paths(paths, timeout=4.0):
     return {p: done.get(p, "unreachable") for p in paths}
 
 
+def _trust_project_servers(fp):
+    """Once, right after the update that brought netpath.py: this project was already open, so the servers it names
+    were already being used."""
+    try:
+        if os.path.getsize(fp) > PROJECT_LIST_FULL_READ_MAX:
+            return
+        with open(fp, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        ui = data.get("ui_state") or {}
+        for p in [ui.get("output_dir")] + list(ui.get("ref_paths") or []) + \
+                [it.get("filepath") for it in data.get("gallery_items") or [] if isinstance(it, dict)]:
+            _net.trust(p)
+    except Exception:
+        pass
+
+
 def _restore_session(tabs=None):
     """Reopen the tabs that were open last time. Missing files are skipped
     silently (the user may have moved or deleted a project between runs) and a
@@ -8670,6 +8868,10 @@ def _restore_session(tabs=None):
         tabs = _read_session_tabs()
     t0 = time.time()
     tabs = [t for t in tabs if isinstance(t, dict)]
+    # Files the user opened themselves before; the first start with netpath.py also keeps the servers those projects use.
+    first = getattr(shared, "net_first", False)
+    for t in tabs:
+        _net.trust(t.get("path") or "")
     status = _probe_session_paths(list({t.get("path") for t in tabs if t.get("path")}))
     restored, active_pid = 0, None
     unreachable, newly_missing = [], False
@@ -8705,6 +8907,8 @@ def _restore_session(tabs=None):
                 if t.get("active"):
                     active_pid = already.pid
                 continue
+            if first:
+                _trust_project_servers(fp)
             proj = create_project(activate=False)
             # Only the tab that will actually be on screen decodes its refs now;
             # the rest load theirs the moment you switch to them.
@@ -8829,7 +9033,7 @@ _apply_lock = threading.Lock()
 _reload_lock = threading.Lock()
 _keys_lock = threading.Lock()
 _keys_rt = {"ids": None, "source": "", "reload_at": 0.0, "scrubbed": False,
-            "enroll_thread": None, "last_err": ""}
+            "enroll_thread": None, "last_err": "", "ok_at": 0.0}      # ok_at: when the key server last said yes
 _CUT_OFF_MSG = "이 PC는 관리자가 사용을 중지했습니다. 다시 쓰려면 승인을 받아야 합니다."
 
 
@@ -8982,13 +9186,8 @@ def _apply_keys(keys, source):
     return True
 
 
-def _drop_all_keys(msg=_CUT_OFF_MSG):
-    """The admin cut this PC off: forget the token and the key copy, stop the clients,
-    and ask for approval again. forget_token leaves a mark, so the next start does
-    not fall back to plaintext keys an older installer may still have left here."""
-    dd = _user_data_dir()
-    _nbgw.forget_keys(dd)
-    _nbgw.forget_token(dd)
+def _put_keys_down():
+    """No provider can be used from here on (until keys arrive again)."""
     with _apply_lock:
         for attr in ("client_vertex", "client_studio", "client_openai", "client_seedream"):
             setattr(shared, attr, None)
@@ -8998,6 +9197,54 @@ def _drop_all_keys(msg=_CUT_OFF_MSG):
         shared.vendor_rejected = {v: False for v in _vend.VENDORS}
         _keys_rt["ids"] = None
         _keys_rt["source"] = ""
+
+
+KEYS_ASK_AGAIN_S = 6 * 3600          # a PC that stays on for days asks again this often
+
+
+def _watch_keys_once(now=None, tries=5, wait_s=15):
+    """The key server has to say yes once every KEYS_MAX_AGE_S (3 days), running or not. Without an end, a PC the
+    admin had cut off went on for good by keeping the app away from the key server. Returns what it did."""
+    now = time.time() if now is None else now
+    if not _keys_rt["source"]:
+        return "none"
+    age = now - _keys_rt["ok_at"]
+    if -600 <= age < KEYS_ASK_AGAIN_S:
+        return "fresh"
+    over = not -600 <= age <= _nbgw.KEYS_MAX_AGE_S
+    for i in range(tries if over else 1):        # a PC that slept for days: the network is not back at once
+        if i:
+            time.sleep(wait_s)
+        ok, kind = _keys_from_gateway()
+        if ok or kind == "revoked":
+            return "asked"
+    if not over:
+        return "later"
+    _nbgw.forget_keys(_user_data_dir())
+    _put_keys_down()
+    _set_gw("error", "", "키 서버에 3일 넘게 연결하지 못해 멈췄습니다 — 인터넷 연결을 확인해 주세요. 연결되면 저절로 이어집니다.")
+    state.log("no answer from the key server for 3 days - keys put down until it answers")
+    _after_failed_fetch(kind)
+    return "stopped"
+
+
+def _watch_keys():
+    while True:
+        time.sleep(600)
+        try:
+            _watch_keys_once()
+        except Exception as e:
+            state.log("key check: %s" % str(e)[:80])
+
+
+def _drop_all_keys(msg=_CUT_OFF_MSG):
+    """The admin cut this PC off: forget the token and the key copy, stop the clients,
+    and ask for approval again. forget_token leaves a mark, so the next start does
+    not fall back to plaintext keys an older installer may still have left here."""
+    dd = _user_data_dir()
+    _nbgw.forget_keys(dd)
+    _nbgw.forget_token(dd)
+    _put_keys_down()
     _set_gw("revoked", "", msg)
     state.log("this PC was cut off by the admin - keys dropped")
     # Every path that finds the PC cut off ends here, so the approval request is
@@ -9024,6 +9271,7 @@ def _keys_from_gateway():
         state.log("key server: %s (%s)" % (e.kind, str(e)[:80]))
         return False, e.kind
     _keys_rt["last_err"] = ""
+    _keys_rt["ok_at"] = time.time()
     _apply_keys(keys, "gateway")
     _set_gw("ok")
     if not _keys_rt["scrubbed"]:
@@ -9532,8 +9780,10 @@ def _init_keys():
         return _init_personal_keys()
     os.environ.setdefault("NANOBANANA_APP_VERSION", _read_version())
     dd = _user_data_dir()
+    threading.Thread(target=_watch_keys, daemon=True).start()
     cached = _nbgw.cached_keys(dd)
     if cached:
+        _keys_rt["ok_at"] = float(cached.get("fetched_at") or 0)
         _apply_keys(cached, "cache")
         _set_gw("ok")
         threading.Thread(target=_refresh_keys_bg, daemon=True).start()
@@ -9546,6 +9796,7 @@ def _init_keys():
     # A PC the admin cut off must not carry on with keys an older installer left here.
     legacy = None if (kind == "revoked" or _nbgw.was_cut_off(dd)) else _legacy_env_keys()
     if legacy:
+        _keys_rt["ok_at"] = time.time()
         _apply_keys(legacy, "env")
         _set_gw("ok")
     elif kind not in ("no_token", "revoked"):
@@ -9682,6 +9933,7 @@ def init_app():
     # window used to overwrite session.json before the restore ever read it.
     shared.restore_kept, shared.restore_pick = set(), None
     shared.session_restoring = True
+    shared.net_first = not _net.load(_user_data_dir())
     try:
         tabs = _read_session_tabs()
         state.init_api()

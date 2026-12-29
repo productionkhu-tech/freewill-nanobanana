@@ -59,8 +59,25 @@ _URL_TTL = 600
 
 
 def _valid_url(u):
+    """https only: the token goes out and the keys come back over this address. Plain http is for a server on this
+    very PC (tests)."""
     u = (u or "").strip().rstrip("/")
-    return u if u.startswith(("http://", "https://")) and len(u) < 300 else ""
+    if len(u) >= 300:
+        return ""
+    if u.startswith("https://") or re.match(r"http://(127\.0\.0\.1|localhost)(:\d+)?(/|$)", u):
+        return u
+    return ""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """The token must not follow the server's answer to some other address."""
+
+    def redirect_request(self, *a, **k):
+        return None
+
+
+def _open(req, timeout):
+    return urllib.request.build_opener(_NoRedirect).open(req, timeout=timeout)
 
 
 def _fetch_endpoint(timeout=6):
@@ -122,13 +139,11 @@ def gateway_url(data_dir=None):
 def ticket():
     """What the app offers in exchange for a token (ticket enrolment).
 
-    NANOBANANA_TICKET wins so a machine can be pointed at the gateway without
-    disturbing a working OPENAI_API_KEY; otherwise the OpenAI key an older
-    installer left on the machine IS the ticket. Once those plaintext copies are
-    erased there is no ticket any more, and a new machine goes through admin
-    approval instead — which is the point."""
-    raw = (os.environ.get("NANOBANANA_TICKET", "")
-           or os.environ.get("OPENAI_API_KEY", "")) or ""
+    Only NANOBANANA_TICKET, set on purpose. The OpenAI key an older installer left
+    here used to count as the ticket too; that door has been closed since 2026-10-08,
+    and all it still did was send whatever OPENAI_API_KEY this PC has - possibly the
+    person's own - to our server. A new machine goes through admin approval."""
+    raw = os.environ.get("NANOBANANA_TICKET", "") or ""
     # A BOM or stray whitespace from a paste hashes to something else on the
     # server, and the only symptom would be a 403 that looks like a bad ticket.
     return raw.replace("﻿", "").strip()
@@ -145,7 +160,7 @@ def _post(url, obj, timeout=20, headers=None):
                                  headers={"Content-Type": "application/json",
                                           "User-Agent": USER_AGENT,
                                           **(headers or {})})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with _open(req, timeout) as r:
         return r.status, json.loads(r.read().decode("utf-8", "replace") or "{}")
 
 
@@ -221,6 +236,25 @@ def _vault_file(data_dir, name):
     return os.path.join(data_dir, name + VAULT_SUFFIX)
 
 
+def _keychain_put(account, value):
+    """Store one value in the login Keychain without showing it: what stands on a command line can be read by every
+    account on the Mac, so the command goes to `security -i` on its input. That reads at most 4096 bytes a line and
+    does not say so when it cuts one, so the value is read back; only when it did not arrive whole does the old way
+    follow (a missing vault would put the token in a plain file)."""
+    cmd = ["add-generic-password", "-U", "-s", _KEYCHAIN_SERVICE, "-a", account, "-w", value]
+    line = " ".join(cmd) + "\n"
+    if len(line) < 4000:
+        try:
+            subprocess.run(["security", "-i"], input=line, capture_output=True, text=True, timeout=15)
+            r = subprocess.run(["security", "find-generic-password", "-s", _KEYCHAIN_SERVICE, "-a", account, "-w"],
+                               capture_output=True, text=True, timeout=15)
+            if r.returncode == 0 and r.stdout.strip() == value:
+                return True
+        except Exception:
+            pass
+    return subprocess.run(["security"] + cmd, capture_output=True, timeout=15).returncode == 0
+
+
 def vault_put(data_dir, name, obj):
     """Store a JSON-able value for this PC and this user. True when stored."""
     raw = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -236,12 +270,7 @@ def vault_put(data_dir, name, obj):
                 os.replace(tmp, p)
                 return True
             if sys.platform == "darwin":
-                r = subprocess.run(
-                    ["security", "add-generic-password", "-U", "-s", _KEYCHAIN_SERVICE,
-                     "-a", _kc_account(data_dir, name),
-                     "-w", base64.b64encode(raw).decode("ascii")],
-                    capture_output=True, timeout=15)
-                return r.returncode == 0
+                return _keychain_put(_kc_account(data_dir, name), base64.b64encode(raw).decode("ascii"))
     except Exception:
         return False
     return False
@@ -546,17 +575,36 @@ def fetch_keys(data_dir, app_version="", timeout=15):
             "token": vx.get("token") or "",
             "expires_at": time.time() + exp_in if exp_in > 0 else 0.0,
         }
-    vault_put(data_dir, KEYS_VAULT, keys)
+    copy = keys
+    if sys.platform == "darwin":
+        # Short enough for _keychain_put: the copy needs neither the 1-hour Vertex token (it is asked for again) nor
+        # the hashes (the cleanup only ever uses freshly fetched keys).
+        copy = dict(keys, known_hashes=[], key_ids={})
+        if keys["vertex"]:
+            copy["vertex"] = dict(keys["vertex"], token="", expires_at=0.0)
+    vault_put(data_dir, KEYS_VAULT, copy)
     return keys
 
 
+# How long the copy may be used without the key server saying yes again. Long enough for a long weekend or an outage;
+# what it ends is a PC the admin cut off that keeps the app away from the key server.
+KEYS_MAX_AGE_S = 3 * 86400
+
+
 def cached_keys(data_dir):
-    """The encrypted copy from the last successful fetch, or None."""
+    """The encrypted copy from the last successful fetch, or None. Older than KEYS_MAX_AGE_S: erased, and None -
+    the app then asks the key server before it starts working (as on a new PC)."""
     v = vault_get(data_dir, KEYS_VAULT)
-    if isinstance(v, dict) and (v.get("openai") or v.get("studio") or v.get("ark")
-                                or v.get("vertex")):
-        return v
-    return None
+    if not isinstance(v, dict) or not (v.get("openai") or v.get("studio") or v.get("ark") or v.get("vertex")):
+        return None
+    try:
+        age = time.time() - float(v.get("fetched_at") or 0)
+    except Exception:
+        age = KEYS_MAX_AGE_S + 1
+    if age > KEYS_MAX_AGE_S:
+        forget_keys(data_dir)
+        return None
+    return v if age >= -600 else None        # from the future: the clock was moved, so ask instead of trusting it
 
 
 def forget_keys(data_dir):
@@ -1081,7 +1129,7 @@ def fetch_catalog(data_dir, app_version="", log=None):
         req = urllib.request.Request(
             url + "/catalog",
             headers={"User-Agent": USER_AGENT, "Authorization": "Bearer " + token})
-        with urllib.request.urlopen(req, timeout=15) as r:
+        with _open(req, 15) as r:
             d = json.loads(r.read().decode("utf-8", "replace") or "{}")
     except urllib.error.HTTPError as e:
         return None, "목록을 받지 못했습니다 (HTTP %d)" % e.code

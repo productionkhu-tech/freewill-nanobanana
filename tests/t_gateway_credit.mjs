@@ -8,6 +8,9 @@ import { readFileSync } from "node:fs";
 const GW = new URL("../gateway/", import.meta.url);
 // As a data: URL - a package.json somewhere above can make node read a .js file as CommonJS.
 const worker = (await import("data:text/javascript;base64," + readFileSync(new URL("worker.js", GW)).toString("base64"))).default;
+// The rows below are dated: the gateway files anything older than 90 days under the day it arrived, so the clock stands still.
+const RealDate = Date, NOW = RealDate.parse("2026-12-29T03:00:00Z");
+globalThis.Date = class extends RealDate { constructor(...a) { super(...(a.length ? a : [NOW])); } static now() { return NOW; } };
 let n = 0, bad = 0;
 const check = (name, ok, extra) => {
   n++;
@@ -17,7 +20,7 @@ const check = (name, ok, extra) => {
 
 const db = new DatabaseSync(":memory:");
 for (const f of ["schema", "prices", "prices2", "usage2", "usage3", "prices3", "enroll", "pc_names", "pc_plain",
-                 "pj_ids", "sheetsync", "sync_hash", "decouple", "prices_nb3", "prices4", "prices_credit"]) {
+                 "pj_ids", "sheetsync", "sync_hash", "decouple", "prices_nb3", "prices4", "prices_credit", "token_state"]) {
   try { db.exec(readFileSync(new URL(f + ".sql", GW), "utf8")); }
   catch (e) { console.log("     (" + f + ".sql: " + e.message + ")"); }
 }
@@ -31,7 +34,7 @@ const token = "test-token";
 const id = createHash("sha256").update(token).digest("hex").slice(0, 16);
 const kv = new Map([["tok:" + id, JSON.stringify({ token, token_id: id, user: "u", machine: "PC", ident: "i" })]]);
 const env = {
-  ADMIN_KEY: "admin", OPENAI_KEY: "o-key", STUDIO_KEY: "s-key", ARK_KEY: "a-key",
+  ADMIN_KEY: "admin", SETUP_KEY: "setup", OPENAI_KEY: "o-key", STUDIO_KEY: "s-key", ARK_KEY: "a-key",
   NB_TOKENS: { get: async k => kv.get(k) ?? null, put: async (k, v) => void kv.set(k, v), list: async () => ({ keys: [] }) },
   USAGE_DB: { prepare: s => stmt(s), batch: async l => { for (const s of l) await s.run(); } },
 };
@@ -39,7 +42,7 @@ const ctx = { waitUntil: p => p.catch(() => {}) };
 const call = async (path, { method = "GET", body, admin } = {}) => {
   const r = await worker.fetch(new Request("https://gw.test" + path, {
     method, body: body && JSON.stringify(body),
-    headers: { Authorization: "Bearer " + token, ...(admin ? { "X-Admin-Key": "admin" } : {}) } }), env, ctx);
+    headers: { Authorization: "Bearer " + token, ...(admin ? { "X-Admin-Key": "admin", "X-Setup-Key": "setup" } : {}) } }), env, ctx);
   return r.json();
 };
 const usage = async rows => call("/usage", { method: "POST", body: { events: rows.map((r, i) => ({

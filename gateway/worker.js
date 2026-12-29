@@ -28,9 +28,12 @@
  *                                    apps can recognise and erase old plaintext copies
  *   Secret       : TICKET_HASHES     comma-separated SHA-256 of accepted tickets
  *   Secret       : ADMIN_KEY         for the admin routes
- *   Variable     : ENROLL_OPEN       "1" while enrolling, "0" once everyone is in
- *                                    (ticket enrolment only — approval enrolment is
- *                                    always available and needs the admin)
+ *   Secret       : SETUP_KEY         second password for every admin action that changes something
+ *   Variable     : ENROLL_OPEN       "1" opens ticket enrolment; anything else, or nothing at all, keeps it
+ *                                    closed (approval enrolment is always available and needs the admin)
+ *   D1           : USAGE_DB          usage, and token_state / auth_tries (gateway/token_state.sql must run
+ *                                    BEFORE this version is deployed: without the tables every token check
+ *                                    answers 503)
  */
 
 const ALLOWED = new Set([
@@ -44,8 +47,32 @@ const UPSTREAM = "https://api.openai.com";
 const json = (obj, status = 200) =>
   new Response(JSON.stringify(obj), {
     status,
-    headers: { "Content-Type": "application/json; charset=utf-8" },
+    // no-store: /key 답에는 키가 들어 있다. 중간 어디에도 사본이 남으면 안 된다.
+    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
+               "X-Content-Type-Options": "nosniff" },
   });
+
+/**
+ * 본문을 크기 제한 안에서 읽는다. request.json() 은 얼마가 오든 끝까지 메모리에 담으므로,
+ * 인증 없이 닿는 길에서는 큰 본문 하나로 워커를 세울 수 있었다. 넘거나 JSON 객체가 아니면 던진다.
+ */
+async function readJson(request, max = 8192) {
+  if (Number(request.headers.get("Content-Length") || 0) > max) throw new Error("too large");
+  if (!request.body) throw new Error("no body");
+  const reader = request.body.getReader();
+  const dec = new TextDecoder();
+  let n = 0, text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.byteLength;
+    if (n > max) { try { await reader.cancel(); } catch {} throw new Error("too large"); }
+    text += dec.decode(value, { stream: true });
+  }
+  const obj = JSON.parse(text + dec.decode());
+  if (!obj || typeof obj !== "object") throw new Error("not an object");
+  return obj;
+}
 
 async function sha256Hex(text) {
   const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
@@ -72,9 +99,60 @@ function clientIp(request) {
   return request.headers.get("CF-Connecting-IP") || "?";
 }
 
-async function adminOk(request, env) {
-  const got = request.headers.get("X-Admin-Key") || "";
-  return Boolean(env.ADMIN_KEY) && timingSafeEqual(got, env.ADMIN_KEY);
+/** 시도 횟수를 셀 때 "같은 곳" 의 단위. IPv6 는 한 집이 /64 를 통째로 가지므로 앞 네 덩어리로 묶는다. */
+function sourceOf(ip) {
+  const s = String(ip || "?");
+  if (!s.includes(":")) return s;
+  const [a, b] = s.split("::");
+  const h = a ? a.split(":") : [];
+  if (b !== undefined) {
+    const t = b ? b.split(":") : [];
+    while (h.length + t.length < 8) h.push("0");
+    h.push(...t);
+  }
+  return h.slice(0, 4).map((x) => x.replace(/^0+(?=.)/, "").toLowerCase()).join(":") + "::/64";
+}
+
+const AUTH_TRIES = 10;            // 한 곳에서 15분 동안 틀릴 수 있는 횟수 (서로 다른 값 기준)
+const AUTH_WINDOW_S = 900;
+const SETUP_TRIES_ALL = 30;       // 2차 비밀번호는 전체를 합쳐 한 시간에 이만큼 (관리자 키를 아는 쪽만 닿는다)
+const LOCKED_MSG = "비밀번호를 여러 번 틀려 잠겼습니다. 15분 뒤에 다시 해 주세요.";
+
+/**
+ * 관리자 키 · 2차 비밀번호 하나를 본다. { ok, locked }
+ *
+ * 전에는 틀려도 세지 않아 밖에서 끝없이 넣어 볼 수 있었다. 이제 자리를 먼저 잡고(INSERT … WHERE 개수 < 한도,
+ * D1 이 한 줄로 처리한다) 그다음에 맞는지 본다 — 순서를 바꾸면 한꺼번에 천 개를 보내 한도를 비켜 갈 수 있다.
+ * 같은 틀린 값을 되풀이하는 건 한 번으로 센다: 예전 키가 저장된 관리자 페이지는 요청 여러 개를 동시에 보낸다.
+ * 적는 값은 비밀값을 섞은 해시라, 이 표만 봐서는 무엇을 넣었는지 알 수 없다.
+ */
+async function checkSecret(request, env, kind, header, secret) {
+  const got = request.headers.get(header) || "";
+  if (!secret || !got) return { ok: false, locked: false };
+  const db = env.USAGE_DB;
+  const src = sourceOf(clientIp(request));
+  const right = timingSafeEqual(got, secret);
+  const guess = (await sha256Hex(kind + "|" + secret + "|" + got)).slice(0, 32);
+  const since = enrollCutoff(AUTH_WINDOW_S), hour = enrollCutoff(3600);
+  const cur = await db.prepare(
+    `SELECT (SELECT COUNT(*) FROM auth_tries WHERE src = ?1 AND kind = ?2 AND ok = 0 AND at >= ?3) AS n,
+            (SELECT COUNT(*) FROM auth_tries WHERE kind = ?2 AND ok = 0 AND at >= ?4) AS every,
+            (SELECT ok FROM auth_tries WHERE src = ?1 AND kind = ?2 AND guess = ?5) AS seen`)
+    .bind(src, kind, since, hour, guess).first();
+  if (cur.n >= AUTH_TRIES || (kind === "setup" && cur.every >= SETUP_TRIES_ALL)) return { ok: false, locked: true };
+  if (right && cur.seen === 1) return { ok: true, locked: false };
+  const put = await db.prepare(
+    `INSERT INTO auth_tries (src, kind, guess, ok, at)
+     SELECT ?1, ?2, ?5, 0, ?6
+      WHERE (SELECT COUNT(*) FROM auth_tries WHERE src = ?1 AND kind = ?2 AND ok = 0 AND at >= ?3 AND guess <> ?5) < ?7
+        AND (?2 <> 'setup' OR (SELECT COUNT(*) FROM auth_tries WHERE kind = ?2 AND ok = 0 AND at >= ?4) < ?8)
+     ON CONFLICT (src, kind, guess) DO UPDATE SET at = excluded.at`)
+    .bind(src, kind, since, hour, guess, nowIso(), AUTH_TRIES, SETUP_TRIES_ALL).run();
+  if (!(put.meta && put.meta.changes)) return { ok: false, locked: true };
+  if (!right) return { ok: false, locked: false };
+  await db.prepare("UPDATE auth_tries SET ok = 1 WHERE src = ? AND kind = ? AND guess = ?").bind(src, kind, guess).run();
+  await db.prepare("DELETE FROM auth_tries WHERE at < ?").bind(enrollCutoff(30 * 86400)).run().catch(() => {});
+  return { ok: true, locked: false };
 }
 
 async function ticketOk(ticket, env) {
@@ -98,23 +176,43 @@ async function tokenRecord(request, env) {
   const token = bearer(request);
   if (!token) return { ok: false, status: 401, error: "token required" };
   const tokenId = (await sha256Hex(token)).slice(0, 16);
-  const raw = await env.NB_TOKENS.get(`tok:${tokenId}`);
+  let raw, cut;
+  try {
+    [raw, cut] = await Promise.all([env.NB_TOKENS.get(`tok:${tokenId}`), isRevoked(env, tokenId)]);
+  } catch {
+    // 끊겼는지 확인할 수 없으면 들여보내지 않는다. 앱은 이 답(503)을 "잠시 뒤 다시" 로 읽고 가진 사본으로 돈다.
+    return { ok: false, status: 503, error: "try again later" };
+  }
   if (!raw) return { ok: false, status: 401, error: "invalid token" };
   const rec = JSON.parse(raw);
-  if (rec.revoked || !timingSafeEqual(rec.token, token)) {
+  if (cut || rec.revoked || !timingSafeEqual(rec.token, token)) {
     return { ok: false, status: 401, error: "revoked token" };
   }
   return { ok: true, rec, tokenId };
 }
 
+/**
+ * 끊긴 출입증인가 — 원본은 D1 의 token_state 다.
+ *
+ * 전에는 끊김 표시가 KV 출입증 기록 안에 있었고, 키를 받아 갈 때마다 횟수를 적으려고 그 기록 전체를 읽어
+ * 다시 썼다. KV 는 다른 지역에서 1분까지 옛 값을 보여 주므로, 끊은 직후 앱이 켜지면 끊기 전 기록이 되쓰여
+ * 끊은 PC 가 되살아났다(2026-12-29 점검). 그래서 끊김은 늦게 보이는 일이 없는 D1 에 두고, 횟수·마지막 실행도
+ * 그 표로 옮겼다. **KV 출입증 기록은 발급과 끊기에서만 쓴다 — 다른 곳에서 다시 쓰지 말 것.**
+ */
+async function isRevoked(env, tokenId) {
+  const r = await env.USAGE_DB.prepare("SELECT revoked_at FROM token_state WHERE token_id = ?").bind(tokenId).first();
+  return Boolean(r && r.revoked_at);
+}
+
 // ---------------------------------------------------------------- enrollment
 async function handleEnroll(request, env) {
-  if ((env.ENROLL_OPEN || "1") !== "1") {
+  // 값이 없으면 닫힌 것이다. 전에는 열린 것으로 봐서, 설정 한 줄이 빠지면 옛 키로 등록이 열릴 뻔했다.
+  if (env.ENROLL_OPEN !== "1") {
     return json({ ok: false, error: "enrollment is closed" }, 423);
   }
   let body;
   try {
-    body = await request.json();
+    body = await readJson(request);
   } catch {
     return json({ ok: false, error: "bad request" }, 400);
   }
@@ -137,8 +235,8 @@ async function handleEnroll(request, env) {
 
   // 관리자가 끊은 PC 는 티켓으로 되돌아오지 못한다 — 다시 쓰려면 승인을 받아야 한다.
   // 이게 없으면 평문 키가 아직 남은 PC 는 끊겨도 다음 실행에 새 출입증을 받아 갔다.
-  const prev = await env.NB_TOKENS.get(`ident:${(await sha256Hex(`${user}|${machine}`)).slice(0, 16)}`);
-  if (prev && JSON.parse(prev).revoked) {
+  const prev = JSON.parse((await env.NB_TOKENS.get(`ident:${(await sha256Hex(`${user}|${machine}`)).slice(0, 16)}`)) || "null");
+  if (prev && (prev.revoked || await isRevoked(env, prev.token_id))) {
     return json({ ok: false, error: "this PC was cut off - ask the admin to approve it" }, 403);
   }
 
@@ -156,7 +254,9 @@ async function issueToken(env, user, machine, version, extra) {
   const existing = await env.NB_TOKENS.get(`ident:${ident}`);
   if (existing) {
     const rec = JSON.parse(existing);
-    if (!rec.revoked) return { token: rec.token, token_id: rec.token_id, reused: true };
+    if (!rec.revoked && !(await isRevoked(env, rec.token_id))) {
+      return { token: rec.token, token_id: rec.token_id, reused: true };
+    }
   }
   const raw = crypto.getRandomValues(new Uint8Array(24));
   const token = "nbt_" + [...raw].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -195,11 +295,6 @@ const hex = (n) => [...crypto.getRandomValues(new Uint8Array(n))]
   .map((b) => b.toString(16).padStart(2, "0")).join("");
 
 async function handleEnrollRequest(request, env) {
-  let body;
-  try { body = await request.json(); } catch { return json({ ok: false, error: "bad request" }, 400); }
-  const user = String(body.user || "unknown").slice(0, 64);
-  const machine = String(body.machine || "unknown").slice(0, 64);
-  const version = String(body.app_version || "").slice(0, 32);
   const ip = clientIp(request);
   const db = env.USAGE_DB;
 
@@ -208,16 +303,24 @@ async function handleEnrollRequest(request, env) {
     .bind(enrollCutoff(7 * 86400)).run().catch(() => {});
   // 인증 없이 닿는 길이라 쏟아붓기만 막는다. 정상 PC 는 요청 하나를 한 시간 동안 다시 쓴다.
   // 사무실 PC 들은 공인 IP 하나를 같이 쓰므로 너무 빡빡하면 신규 여러 대를 한 번에 못 받는다.
-  const mine = await db.prepare(
-    "SELECT COUNT(*) AS n FROM enroll_requests WHERE ip = ? AND created_at >= ?")
-    .bind(ip, enrollCutoff(600)).first();
-  if (mine && mine.n >= 20) return json({ ok: false, error: "too many requests, try later" }, 429);
-  const all = await db.prepare(
-    "SELECT COUNT(*) AS n FROM enroll_requests WHERE status = 'pending' AND created_at >= ?")
-    .bind(enrollCutoff()).first();
+  const last = (await db.prepare("SELECT ip, status, created_at FROM enroll_requests WHERE created_at >= ?")
+    .bind(enrollCutoff()).all()).results || [];
+  const src = sourceOf(ip), tenMin = enrollCutoff(600);
+  const mine = last.filter((r) => sourceOf(r.ip) === src);
+  if (mine.filter((r) => r.created_at >= tenMin).length >= 20
+      || mine.filter((r) => r.status === "pending").length >= 60) {
+    return json({ ok: false, error: "too many requests, try later" }, 429);
+  }
   // 전체 상한은 표가 끝없이 자라지 않게 하는 용도다. 낮게 잡으면 요청이 몰렸을 때 진짜 새 PC 가
-  // 번호를 못 받는다 — 승인은 번호로 하니 목록이 길어져도 일에는 지장이 없다.
-  if (all && all.n >= 300) return json({ ok: false, error: "too many pending requests" }, 429);
+  // 번호를 못 받는다 — 승인은 번호로 하니 목록이 길어져도 일에는 지장이 없다. 한 곳이 60개까지라 혼자 못 채운다.
+  if (last.filter((r) => r.status === "pending").length >= 300) {
+    return json({ ok: false, error: "too many pending requests" }, 429);
+  }
+  let body;
+  try { body = await readJson(request); } catch { return json({ ok: false, error: "bad request" }, 400); }
+  const user = String(body.user || "unknown").slice(0, 64);
+  const machine = String(body.machine || "unknown").slice(0, 64);
+  const version = String(body.app_version || "").slice(0, 32);
 
   // 대기 중인 요청끼리는 번호가 겹치지 않게 한다 (D1 이라 바로 보인다).
   let code = "";
@@ -240,7 +343,7 @@ async function handleEnrollRequest(request, env) {
 
 async function handleEnrollPoll(request, env) {
   let body;
-  try { body = await request.json(); } catch { return json({ ok: false, error: "bad request" }, 400); }
+  try { body = await readJson(request); } catch { return json({ ok: false, error: "bad request" }, 400); }
   const reqId = String(body.req_id || "");
   if (!/^[0-9a-f]{32}$/.test(reqId)) return json({ ok: false, error: "bad request" }, 400);
   const db = env.USAGE_DB;
@@ -389,19 +492,9 @@ async function handleKey(request, env, ctx) {
   // left. A token is issued once, during enrollment, and can be revoked for one
   // machine without touching anyone else. Once enrollment is closed, a leaked
   // ticket is worth nothing.
-  const token = bearer(request);
-  if (!token) {
-    return json({ ok: false, error: "token required" }, 401);
-  }
-  const tokenId = (await sha256Hex(token)).slice(0, 16);
-  const raw = await env.NB_TOKENS.get(`tok:${tokenId}`);
-  if (!raw) {
-    return json({ ok: false, error: "invalid token" }, 401);
-  }
-  const rec = JSON.parse(raw);
-  if (rec.revoked || !timingSafeEqual(rec.token, token)) {
-    return json({ ok: false, error: "revoked token" }, 401);
-  }
+  const g = await tokenRecord(request, env);
+  if (!g.ok) return json({ ok: false, error: g.error }, g.status);
+  const tokenId = g.tokenId;
   if (!env.OPENAI_KEY) {
     return json({ ok: false, error: "no key configured" }, 503);
   }
@@ -411,7 +504,7 @@ async function handleKey(request, env, ctx) {
   // exactly what a staged rollout needs to see who is lagging.
   let ver = "", host = "", want = 1;
   try {
-    const b = await request.json();
+    const b = await readJson(request);
     ver = String(b.app_version || "").slice(0, 32);
     host = String(b.machine || "").trim().slice(0, 64);
     want = Number(b.v) || 1;
@@ -433,19 +526,13 @@ async function handleKey(request, env, ctx) {
   // Who collected it and when — the only trail there is once a key is out.
   // Through waitUntil: a promise left running loose is killed the moment the
   // response goes out, and the record silently never lands.
-  ctx.waitUntil((async () => {
-    try {
-      const cur = await env.NB_TOKENS.get(`tok:${tokenId}`);
-      if (!cur) return;
-      const r = JSON.parse(cur);
-      r.key_fetches = (r.key_fetches || 0) + 1;
-      r.last_key_fetch = new Date().toISOString().slice(0, 19);
-      r.last_ip = clientIp(request);
-      if (ver) r.app_version = ver;
-      await env.NB_TOKENS.put(`tok:${tokenId}`, JSON.stringify(r));
-      await env.NB_TOKENS.put(`ident:${r.ident}`, JSON.stringify(r));
-    } catch {}
-  })());
+  // Into D1, never back into the KV token record - see isRevoked().
+  ctx.waitUntil(env.USAGE_DB.prepare(
+    `INSERT INTO token_state (token_id, key_fetches, last_key_fetch, last_ip, app_version) VALUES (?,1,?,?,?)
+     ON CONFLICT(token_id) DO UPDATE SET key_fetches = token_state.key_fetches + 1,
+       last_key_fetch = excluded.last_key_fetch, last_ip = excluded.last_ip,
+       app_version = CASE WHEN excluded.app_version <> '' THEN excluded.app_version ELSE token_state.app_version END`)
+    .bind(tokenId, nowIso(), clientIp(request), ver).run().catch(() => {}));
 
   const out = {
     ok: true,
@@ -460,19 +547,9 @@ async function handleKey(request, env, ctx) {
 
 // --------------------------------------------------------------------- proxy
 async function handleProxy(request, env, ctx, path) {
-  const token = bearer(request);
-  if (!token) {
-    return json({ error: { message: "missing NanoBanana token", code: "invalid_token" } }, 401);
-  }
-  const tokenId = (await sha256Hex(token)).slice(0, 16);
-  const raw = await env.NB_TOKENS.get(`tok:${tokenId}`);
-  if (!raw) {
-    return json({ error: { message: "invalid or revoked NanoBanana token", code: "invalid_token" } }, 401);
-  }
-  const rec = JSON.parse(raw);
-  if (rec.revoked || !timingSafeEqual(rec.token, token)) {
-    return json({ error: { message: "invalid or revoked NanoBanana token", code: "invalid_token" } }, 401);
-  }
+  const g = await tokenRecord(request, env);
+  if (!g.ok) return json({ error: { message: "NanoBanana token: " + g.error, code: "invalid_token" } }, g.status);
+  const tokenId = g.tokenId;
 
   const headers = new Headers();
   headers.set("Authorization", "Bearer " + env.OPENAI_KEY);
@@ -492,17 +569,10 @@ async function handleProxy(request, env, ctx, path) {
   const res = await fetch(upstream);
 
   // Counting is bookkeeping — it must not delay the image on its way back.
-  ctx.waitUntil((async () => {
-    try {
-      const cur = await env.NB_TOKENS.get(`tok:${tokenId}`);
-      if (!cur) return;
-      const r = JSON.parse(cur);
-      r.calls = (r.calls || 0) + 1;
-      r.last_used = new Date().toISOString().slice(0, 19);
-      await env.NB_TOKENS.put(`tok:${tokenId}`, JSON.stringify(r));
-      await env.NB_TOKENS.put(`ident:${r.ident}`, JSON.stringify(r));
-    } catch {}
-  })());
+  ctx.waitUntil(env.USAGE_DB.prepare(
+    `INSERT INTO token_state (token_id, calls, last_used) VALUES (?,1,?)
+     ON CONFLICT(token_id) DO UPDATE SET calls = token_state.calls + 1, last_used = excluded.last_used`)
+    .bind(tokenId, nowIso()).run().catch(() => {}));
 
   // Stream the body rather than reading it: a 15MB image never lands in memory
   // and the CPU budget stays untouched.
@@ -526,17 +596,21 @@ async function handleProxy(request, env, ctx, path) {
  * 화면에서만 막으면 소용없다 — 관리자 키를 아는 사람은 요청을 직접 보낼 수 있다.
  * 그래서 서버가 판단한다. SETUP_KEY 가 없으면 잠긴 것으로 본다(열어두지 않는다).
  */
-function setupOk(request, env) {
-  const got = request.headers.get("X-Setup-Key") || "";
-  return Boolean(env.SETUP_KEY) && timingSafeEqual(got, env.SETUP_KEY);
-}
-
-const NEED_SETUP = { ok: false, need_setup: true, error: "팀·프로젝트 변경 비밀번호가 필요합니다" };
+const NEED_SETUP = { ok: false, need_setup: true, error: "변경 비밀번호가 필요합니다" };
 
 async function handleAdmin(request, env, path) {
-  if (!(await adminOk(request, env))) {
-    return json({ ok: false, error: "admin key required" }, 403);
+  let adm, set;
+  try {
+    adm = await checkSecret(request, env, "admin", "X-Admin-Key", env.ADMIN_KEY);
+    // 관리자 키가 맞을 때만 2차 비밀번호를 본다 — 밖에서 두 번째 것을 따로 시험해 볼 수 없게.
+    set = adm.ok ? await checkSecret(request, env, "setup", "X-Setup-Key", env.SETUP_KEY) : { ok: false };
+  } catch {
+    return json({ ok: false, error: "잠시 뒤 다시 해 주세요 (데이터베이스 응답 없음)" }, 503);
   }
+  if (adm.locked) return json({ ok: false, locked: true, error: LOCKED_MSG }, 429);
+  if (!adm.ok) return json({ ok: false, error: "admin key required" }, 403);
+  const needSetup = () => (set.locked
+    ? json({ ok: false, need_setup: true, locked: true, error: LOCKED_MSG }, 429) : json(NEED_SETUP, 403));
   if (path === "/admin/tokens") {
     const list = await env.NB_TOKENS.list({ prefix: "tok:" });
     // 지금 PC 이름 (켤 때마다 /key 가 적는다). 표시용 — 처음 등록한 이름은 그대로 둔다.
@@ -555,20 +629,27 @@ async function handleAdmin(request, env, path) {
         plain[x.token_id] = { left: l, at: x.checked_at };
       }
     } catch {}
+    // 끊김 · 횟수 · 마지막 실행의 원본 (isRevoked 참고). KV 기록에 남은 횟수는 2026-12 이전에 센 것이라 더한다.
+    // 못 읽으면 목록을 내지 않는다 — 끊은 PC 를 '사용 중' 으로 보여 주면 안 된다.
+    const state = {};
+    for (const x of (await env.USAGE_DB.prepare("SELECT * FROM token_state").all()).results || []) state[x.token_id] = x;
     const rows = [];
     for (const k of list.keys) {
       const v = await env.NB_TOKENS.get(k.name);
       if (!v) continue;
       const r = JSON.parse(v);
+      const st = state[r.token_id] || {};
       rows.push({
         token_id: r.token_id, user: r.user, machine: r.machine,
         current_name: now[r.token_id] || "",
-        issued_at: r.issued_at, last_used: r.last_used || null,
-        calls: r.calls || 0, revoked: Boolean(r.revoked), revoked_at: r.revoked_at || null,
+        issued_at: r.issued_at, last_used: st.last_used || r.last_used || null,
+        calls: (r.calls || 0) + (st.calls || 0),
+        revoked: Boolean(r.revoked || st.revoked_at), revoked_at: st.revoked_at || r.revoked_at || null,
         approved_at: r.approved_at || null,
-        app_version: r.app_version || "",
-        key_fetches: r.key_fetches || 0, last_key_fetch: r.last_key_fetch || null,
-        last_ip: r.last_ip || null,
+        app_version: st.app_version || r.app_version || "",
+        key_fetches: (r.key_fetches || 0) + (st.key_fetches || 0),
+        last_key_fetch: st.last_key_fetch || r.last_key_fetch || null,
+        last_ip: st.last_ip || r.last_ip || null,
         plain_left: plain[r.token_id] ? plain[r.token_id].left : null,
         plain_checked_at: plain[r.token_id] ? plain[r.token_id].at : null,
       });
@@ -591,22 +672,42 @@ async function handleAdmin(request, env, path) {
     return json({ ok: true, pending: p.results || [], recent: d.results || [] });
   }
   if (path === "/admin/enroll/approve" && request.method === "POST") {
-    if (!setupOk(request, env)) return json(NEED_SETUP, 403);
+    if (!set.ok) return needSetup();
     let b;
-    try { b = await request.json(); } catch { return json({ ok: false, error: "bad request" }, 400); }
+    try { b = await readJson(request, 65536); } catch { return json({ ok: false, error: "bad request" }, 400); }
     const code = String(b.code || "").replace(/\D/g, "");
     if (code.length !== 4) return json({ ok: false, error: "번호 4자리를 넣어 주세요" }, 400);
     const db = env.USAGE_DB;
-    const row = await db.prepare(
-      "SELECT * FROM enroll_requests WHERE code = ? AND status = 'pending' AND created_at >= ?")
-      .bind(code, enrollCutoff()).first();
+    const hit = (await db.prepare(
+      "SELECT * FROM enroll_requests WHERE code = ? AND status = 'pending' AND created_at >= ? LIMIT 2")
+      .bind(code, enrollCutoff()).all()).results || [];
+    // 두 PC 가 거의 동시에 요청하면 같은 번호를 받을 수 있다. 어느 쪽인지 모르니 승인하지 않는다.
+    if (hit.length > 1) {
+      return json({ ok: false, error: "같은 번호를 받은 PC 가 둘입니다. 둘 다 거절한 뒤, 쓰려는 PC 에서 앱을 "
+        + "다시 켜 새 번호를 받으세요." }, 409);
+    }
+    const row = hit[0];
     if (!row) {
       return json({ ok: false, error: "그 번호로 기다리는 PC 가 없습니다. 번호를 다시 확인하고, "
         + "1시간이 지났으면 그 PC 에서 앱을 다시 켜 새 번호를 받으세요." }, 404);
     }
     const who = { user: row.user, machine: row.machine, created_at: row.created_at, ip: row.ip };
     // 먼저 누구인지 보여주고, 확인을 받은 뒤에만 출입증을 만든다.
-    if (!b.confirm) return json({ ok: true, preview: true, ...who });
+    // 같은 이름의 PC 가 이미 쓰는 중이면 그것도 알린다 — 승인하면 그 PC 의 출입증을 같이 쓰게 되므로,
+    // 재설치가 아니라 남이 이름을 맞춰 넣은 것이면 여기서 걸러야 한다.
+    if (!b.confirm) {
+      const ex = JSON.parse((await env.NB_TOKENS.get(
+        `ident:${(await sha256Hex(`${row.user}|${row.machine}`)).slice(0, 16)}`)) || "null");
+      let existing = null;
+      if (ex && !ex.revoked) {
+        const st = await db.prepare("SELECT * FROM token_state WHERE token_id = ?").bind(ex.token_id).first() || {};
+        if (!st.revoked_at) {
+          existing = { last_seen: st.last_key_fetch || ex.last_key_fetch || ex.issued_at,
+                       last_ip: st.last_ip || ex.last_ip || "" };
+        }
+      }
+      return json({ ok: true, preview: true, ...who, existing });
+    }
     const t = await issueToken(env, row.user, row.machine, row.app_version,
       { approved_at: nowIso(), approved_ip: clientIp(request) });
     await db.prepare(
@@ -616,19 +717,15 @@ async function handleAdmin(request, env, path) {
     return json({ ok: true, ...who, token_id: t.token_id, reused: t.reused });
   }
   if (path === "/admin/enroll/deny" && request.method === "POST") {
-    if (!setupOk(request, env)) return json(NEED_SETUP, 403);
+    if (!set.ok) return needSetup();
     let b;
-    try { b = await request.json(); } catch { return json({ ok: false, error: "bad request" }, 400); }
+    try { b = await readJson(request, 65536); } catch { return json({ ok: false, error: "bad request" }, 400); }
     await env.USAGE_DB.prepare(
       "UPDATE enroll_requests SET status = 'denied', decided_at = ? WHERE req_id = ? AND status = 'pending'")
       .bind(nowIso(), String(b.req_id || "")).run();
     return json({ ok: true });
   }
   // ---- 사용량 조회 / 설정 (전부 관리자 키) --------------------------------
-  if (path === "/admin" || path === "/admin/") {
-    return new Response(ADMIN_HTML, {
-      headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
-  }
   if (path === "/admin/fx") {
     if (new URL(request.url).searchParams.get("refresh") === "1") {
       const r = await fetchFxRate(env);
@@ -643,7 +740,7 @@ async function handleAdmin(request, env, path) {
   // 입력한 비밀번호가 맞는지만 본다. 틀린 걸 나중에 버튼 눌렀을 때 알게 하면
   // 무엇이 문제인지(키인지 비번인지) 구분이 안 된다.
   if (path === "/admin/setup-check" && request.method === "POST") {
-    return setupOk(request, env) ? json({ ok: true }) : json(NEED_SETUP, 403);
+    return set.ok ? json({ ok: true }) : needSetup();
   }
   if (path === "/admin/catalog") {
     return json(await handleCatalog(env, true));   // 보관된 것까지 (되살리기용)
@@ -682,10 +779,10 @@ async function handleAdmin(request, env, path) {
   // 방금 고치고 바로 반영하고 싶을 때가 있어서 버튼도 둔다.
   if (path === "/admin/sync") {
     if (request.method === "POST") {
-      if (!setupOk(request, env)) return json(NEED_SETUP, 403);
+      if (!set.ok) return needSetup();
       // 버튼으로 부른 건 force — 내용이 그대로여도 목록을 시트대로 다시 맞춘다.
       let b = {};
-      try { b = await request.json(); } catch {}
+      try { b = await readJson(request, 65536); } catch {}
       return json(await syncSheetsSafe(env, b.force !== false));
     }
     const r = await env.USAGE_DB.prepare(
@@ -696,8 +793,8 @@ async function handleAdmin(request, env, path) {
   // 사라지고 과거 사용량 행과 이름은 그대로 남아 리포트에 계속 나온다.
   // 끝난 프로젝트의 지난 비용이 안 보이면 그건 집계가 아니라 구멍이다.
   if (path === "/admin/team" && request.method === "POST") {
-    if (!setupOk(request, env)) return json(NEED_SETUP, 403);
-    let b; try { b = await request.json(); } catch { return json({ ok: false, error: "bad request" }, 400); }
+    if (!set.ok) return needSetup();
+    let b; try { b = await readJson(request, 65536); } catch { return json({ ok: false, error: "bad request" }, 400); }
     const id = slug(b.id || b.name);
     if (!id) return json({ ok: false, error: "name required" }, 400);
     if (b.delete) return json(await dropCatalogRow(env, "teams", "team_id", id));
@@ -708,8 +805,8 @@ async function handleAdmin(request, env, path) {
     return json({ ok: true, id });
   }
   if (path === "/admin/project" && request.method === "POST") {
-    if (!setupOk(request, env)) return json(NEED_SETUP, 403);
-    let b; try { b = await request.json(); } catch { return json({ ok: false, error: "bad request" }, 400); }
+    if (!set.ok) return needSetup();
+    let b; try { b = await readJson(request, 65536); } catch { return json({ ok: false, error: "bad request" }, 400); }
     // 손으로 추가할 때도 **시트 동기화와 같은 규칙**으로 id 를 만든다 — 건 번호.
     // 예전엔 여기만 이름 슬러그를 써서, 같은 [26P53] 건이 손으로 넣은 것
     // (26p53-어쩌고)과 시트에서 온 것(26p53) 두 줄로 갈라져 비용이 쪼개졌다.
@@ -745,10 +842,16 @@ async function handleAdmin(request, env, path) {
   }
   if (path === "/admin/prices") {
     if (request.method === "POST") {
-      let b; try { b = await request.json(); } catch { return json({ ok: false, error: "bad request" }, 400); }
+      // 단가를 고치면 지난 집계까지 다시 계산된다 — 다른 변경과 같은 2차 잠금.
+      if (!set.ok) return needSetup();
+      let b; try { b = await readJson(request, 65536); } catch { return json({ ok: false, error: "bad request" }, 400); }
       if (!b.model) return json({ ok: false, error: "model required" }, 400);
       const model = String(b.model).slice(0, 64);
       const day = (s) => (/^\d{4}-\d{2}-\d{2}$/.test(String(s || "")) ? String(s) : null);
+      for (const k of ["in_text_per_m", "in_image_per_m", "out_per_m", "out_text_per_m", "per_image", "per_image_hi",
+                       "px_threshold", "per_image_hi2", "px_threshold2", "in_per_image", "in_free_count", "per_credit"]) {
+        if (Number(b[k]) < 0) return json({ ok: false, error: "단가는 0보다 작을 수 없습니다" }, 400);
+      }
 
       // 직전 행을 기준으로 삼는다 — provider 같은 건 매번 다시 받을 이유가 없다.
       const prev = await env.USAGE_DB.prepare(
@@ -806,15 +909,20 @@ async function handleAdmin(request, env, path) {
   }
   if (path === "/admin/revoke" && request.method === "POST") {
     // 끊으면 그 PC 는 키를 못 받는다 — 승인과 같은 무게라 같은 2차 잠금을 건다.
-    if (!setupOk(request, env)) return json(NEED_SETUP, 403);
+    if (!set.ok) return needSetup();
     let body;
-    try { body = await request.json(); } catch { return json({ ok: false, error: "bad request" }, 400); }
+    try { body = await readJson(request); } catch { return json({ ok: false, error: "bad request" }, 400); }
     const key = `tok:${body.token_id}`;
     const v = await env.NB_TOKENS.get(key);
     if (!v) return json({ ok: false, error: "no such token" }, 404);
     const r = JSON.parse(v);
     r.revoked = true;
-    r.revoked_at = new Date().toISOString().slice(0, 19);
+    r.revoked_at = nowIso();
+    // D1 이 먼저다: 여기 적히는 순간 어디서든 끊긴다. KV 쪽은 되돌릴 때(옛 워커)를 위한 사본.
+    await env.USAGE_DB.prepare(
+      `INSERT INTO token_state (token_id, revoked_at) VALUES (?,?)
+       ON CONFLICT(token_id) DO UPDATE SET revoked_at = COALESCE(token_state.revoked_at, excluded.revoked_at)`)
+      .bind(r.token_id, r.revoked_at).run();
     await env.NB_TOKENS.put(key, JSON.stringify(r));
     await env.NB_TOKENS.put(`ident:${r.ident}`, JSON.stringify(r));
     return json({ ok: true, token_id: body.token_id });
@@ -1173,6 +1281,16 @@ async function syncSheetsSafe(env, force) {
 
 // 관리자 페이지. 워커가 직접 서빙하므로 호스팅 비용이 없다.
 // 로그인은 관리자 키 하나 — 계정 시스템을 붙일 이유가 없는 1인용 화면이다.
+// 관리자 페이지: 다른 사이트가 이 화면을 틀 안에 넣지 못하게 하고(가짜 화면 위에서 '승인' 을 누르게 만드는 수법),
+// 이 페이지가 자기 서버 말고 다른 곳으로 값을 보내지 못하게 한다.
+const ADMIN_HEADERS = {
+  "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
+  "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+    + "img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
+  "Strict-Transport-Security": "max-age=31536000",
+};
+
 const ADMIN_HTML = `<!DOCTYPE html><html lang="ko"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>이미지 API 사용량</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231e1e23'/%3E%3Crect x='7' y='17' width='4.5' height='9' rx='1.5' fill='%23D4A574'/%3E%3Crect x='13.8' y='12' width='4.5' height='14' rx='1.5' fill='%23D4A574'/%3E%3Crect x='20.6' y='6' width='4.5' height='20' rx='1.5' fill='%23E8C9A0'/%3E%3C/svg%3E"><style>
@@ -1367,6 +1485,7 @@ details.arch > summary:hover{color:var(--tx)}
 </div>
 
 <div id="pane-price" style="display:none">
+  <div class="card lockBar"></div>
   <div class="card">
     <h2>환율</h2>
     <div class="row"><span id="fxNow" class="muted"></span>
@@ -1399,7 +1518,9 @@ details.arch > summary:hover{color:var(--tx)}
     <div id="pcList"><div class="empty">불러오는 중…</div></div>
     <div class="sub" style="margin-top:10px;line-height:1.7">
       <b>끊기</b>를 누르면 그 PC 는 키를 더 받지 못해 이미지를 만들 수 없습니다(켜져 있던 앱은 다음 생성 때 멈춥니다).
-      지난 사용량은 그대로 남습니다. 다시 쓰게 하려면 그 PC 에서 앱을 켜고 새 번호로 승인하세요.
+      지난 사용량은 그대로 남습니다. 다시 쓰게 하려면 그 PC 에서 앱을 켜고 새 번호로 승인하세요.<br>
+      <b>퇴사 · 분실이면 끊는 것만으로는 부족합니다.</b> 키는 PC 마다 다르지 않아, 그 PC 에서 이미 복사해 둔 키는 끊어도 살아 있습니다.
+      업체에서 키를 새로 발급해 바꿔야 막힙니다(다른 PC 들은 앱을 켤 때 새 키를 저절로 받습니다).
     </div>
   </div>
 </div>
@@ -1431,9 +1552,18 @@ const pct = (a, b) => b > 0 ? (a / b * 100).toFixed(1) + "%" : "0%";
 const avg = n => { const v = Number(n) || 0;
   return v > 0 && v < 10 ? v.toFixed(1) : nf(Math.round(v)); };
 
+let warned = 0;
+function warnOnce(msg) {          // 화면 하나가 요청 여러 개를 한꺼번에 보낸다 — 같은 알림이 줄줄이 뜨지 않게
+  if (Date.now() - warned < 5000) return;
+  warned = Date.now(); alert(msg); warned = Date.now();
+}
 async function api(path, opt) {
   const r = await fetch(path, { headers: H(), ...(opt || {}) });
   const d = await r.json().catch(() => ({}));
+  if (r.status === 429 && d && d.locked) {
+    if (d.need_setup) { SETUP = ""; sessionStorage.removeItem(SETUP_LS); renderLock(); }
+    else warnOnce(d.error);
+  }
   if (r.status === 403) {
     // 같은 403 이라도 관리자 키 문제와 2차 비밀번호 문제는 다른 일이다.
     // 구분하지 않으면 비번 틀린 사람이 관리자 키까지 날리게 된다.
@@ -1441,7 +1571,7 @@ async function api(path, opt) {
       SETUP = ""; sessionStorage.removeItem(SETUP_LS); renderLock();
     } else {
       localStorage.removeItem(KEY_LS);
-      alert("관리자 키가 틀렸습니다. 새로고침 후 다시 입력하세요.");
+      warnOnce("관리자 키가 틀렸습니다. 새로고침 후 다시 입력하세요.");
     }
   }
   return d;
@@ -1453,7 +1583,7 @@ function show(which) {
     document.getElementById("tb-" + k).className = (k === which) ? "on" : "";
   });
   if (which === "setup") { renderLock(); loadCatalog(); loadSync(); }
-  if (which === "price") { loadPrices(); loadFx(); }
+  if (which === "price") { renderLock(); loadPrices(); loadFx(); }
   // 승인 대기 목록은 이 탭을 보고 있는 동안만 10초마다 새로 받는다.
   if (pcTimer) { clearInterval(pcTimer); pcTimer = null; }
   if (which === "pc") { renderLock(); loadEnroll(); loadPcs(); pcTimer = setInterval(loadEnroll, 10000); }
@@ -1817,19 +1947,19 @@ async function runSync() {
 
 /* ---- 변경 잠금 ---- */
 function renderLock() {
-  // 팀·프로젝트 탭과 PC 탭이 같은 잠금을 쓴다.
+  // 팀·프로젝트 · 단가 · PC 탭이 같은 잠금을 쓴다.
   document.querySelectorAll(".lockBar").forEach(el => {
     el.innerHTML = locked()
       ? '<div class="row" style="justify-content:space-between">'
         + '<div><b>변경이 잠겨 있습니다</b><div class="sub" style="margin-top:4px">'
-        + '목록은 볼 수 있습니다. 추가·보관·되살리기·삭제·동기화, PC 승인·끊기는 비밀번호를 한 번 더 넣어야 합니다.</div></div>'
+        + '목록은 볼 수 있습니다. 추가·보관·되살리기·삭제·동기화, 단가 수정, PC 승인·끊기는 비밀번호를 한 번 더 넣어야 합니다.</div></div>'
         + '<button class="go" onclick="unlockSetup()">잠금 해제</button></div>'
       : '<div class="row" style="justify-content:space-between">'
         + '<div><b class="ok">변경할 수 있습니다</b><div class="sub" style="margin-top:4px">'
         + '이 창을 닫으면 다시 잠깁니다.</div></div>'
         + '<button class="ghost" onclick="lockSetup()">다시 잠그기</button></div>';
   });
-  document.querySelectorAll("#pane-pc button[data-deny],#pane-pc button[data-revoke]")
+  document.querySelectorAll("#pane-pc button[data-deny],#pane-pc button[data-revoke],#pane-price button[data-save-price]")
     .forEach(b => { b.disabled = locked(); });
   ["enrollCode", "enrollBtn"].forEach(id => {
     const x = document.getElementById(id);
@@ -1849,12 +1979,12 @@ function renderLock() {
   });
 }
 async function unlockSetup() {
-  const v = (prompt("팀·프로젝트 변경 비밀번호") || "").trim();
+  const v = (prompt("변경 비밀번호") || "").trim();
   if (!v) return;
   SETUP = v;
   const d = await api("/admin/setup-check", { method: "POST", body: "{}" });
   if (!d.ok) { SETUP = ""; sessionStorage.removeItem(SETUP_LS); renderLock();
-               return alert("비밀번호가 맞지 않습니다."); }
+               return alert(d.locked ? d.error : "비밀번호가 맞지 않습니다."); }
   sessionStorage.setItem(SETUP_LS, v);
   renderLock();
 }
@@ -1933,10 +2063,12 @@ async function loadPrices() {
   const top = box.scrollTop, left = box.scrollLeft;
   box.innerHTML = h + '</table>';
   box.scrollTop = top; box.scrollLeft = left;
+  renderLock();
 }
 // "이 행 수정" 은 오타 정정, "오늘부터 새 단가" 는 시점을 새로 여는 것이다.
 // 단가가 바뀐 걸 기존 행에 덮어쓰면 지난달 집계까지 새 단가로 다시 계산된다.
 async function savePrice(model, id, eff) {
+  if (locked()) return alert("먼저 잠금을 해제하세요.");
   const v = k => document.getElementById(id + k).value;
   const when = eff === "today" ? new Date().toISOString().slice(0, 10) : eff;
   if (eff === "today" && !confirm(when + " 부터 적용되는 새 단가로 넣습니다. 그 전 기간은 지금 단가 그대로 남습니다.")) return;
@@ -2003,7 +2135,10 @@ async function approveCode() {
   const pv = await api("/admin/enroll/approve", { method: "POST", body: JSON.stringify({ code }) });
   if (!pv.ok) return alert(pv.need_setup ? "먼저 잠금을 해제하세요." : (pv.error || "승인하지 못했습니다."));
   if (!confirm("이 PC 를 승인할까요?" + NL + NL + "PC 이름: " + pv.machine + NL + "윈도우 사용자: " + pv.user
-      + NL + "요청 시각: " + kst(pv.created_at))) return;
+      + NL + "요청 시각: " + kst(pv.created_at) + NL + "접속 IP: " + pv.ip
+      + (pv.existing ? NL + NL + "주의: 같은 이름의 PC 가 이미 사용 중입니다 (마지막 실행 " + kst(pv.existing.last_seen)
+          + (pv.existing.last_ip ? ", IP " + pv.existing.last_ip : "") + ")." + NL
+          + "그 PC 를 다시 설치한 것이면 승인하세요. 아니면 취소하고 누구인지 먼저 확인하세요." : ""))) return;
   const d = await api("/admin/enroll/approve", { method: "POST", body: JSON.stringify({ code, confirm: true }) });
   if (!d.ok) return alert(d.error || "승인하지 못했습니다.");
   box.value = "";
@@ -2102,7 +2237,8 @@ function plainCell(t) {
 }
 async function revokePc(id, nm) {
   if (!confirm(nm + " 을(를) 끊을까요?" + NL + NL
-      + "그 PC 는 키를 더 받지 못해 이미지를 만들 수 없습니다. 지난 사용량은 그대로 남습니다.")) return;
+      + "그 PC 는 키를 더 받지 못해 이미지를 만들 수 없습니다. 지난 사용량은 그대로 남습니다." + NL + NL
+      + "퇴사 · 분실이면 업체 키도 새로 바꿔야 합니다. 그 PC 에서 이미 복사해 둔 키는 끊어도 살아 있습니다.")) return;
   const d = await api("/admin/revoke", { method: "POST", body: JSON.stringify({ token_id: id }) });
   if (!d.ok) return alert(d.need_setup ? "먼저 잠금을 해제하세요." : (d.error || "끊지 못했습니다."));
   loadPcs();
@@ -2224,7 +2360,7 @@ async function handleCatalog(env, includeArchived) {
  */
 async function handleUsage(request, env, rec) {
   let body;
-  try { body = await request.json(); } catch { return { st: 400, b: { ok: false, error: "bad request" } }; }
+  try { body = await readJson(request, 4 * 1024 * 1024); } catch { return { st: 400, b: { ok: false, error: "bad request" } }; }
   const events = Array.isArray(body.events) ? body.events.slice(0, 500) : [];
   if (!events.length) return { st: 200, b: { ok: true, accepted: 0 } };
 
@@ -2242,9 +2378,15 @@ async function handleUsage(request, env, rec) {
   // 옛 프로젝트 id -> 시트 PJ id. 앱의 탭이나 아직 못 보낸 spool 은 이관 전 id 를
   // 들고 있을 수 있다. 그대로 받으면 이관한 프로젝트가 다시 두 줄로 갈라진다.
   const alias = await liveAliases(env);
+  // 숫자는 0 이상, 그림 한 장으로 나올 수 없는 크기는 자른다. 음수 하나면 팀 합계가 줄어든다.
+  const cnt = (v, max) => Math.min(max, Math.max(0, Number(v) || 0));
+  // 날짜가 없거나 앞날이면 받은 시각으로 적는다. 90일 넘은 것도 마찬가지 — 끝난 달의 숫자를 뒤늦게 못 바꾸게.
+  const oldest = enrollCutoff(90 * 86400), newest = enrollCutoff(-86400);
   for (const e of events) {
-    if (e && e.project_id && alias[e.project_id]) e.project_id = alias[e.project_id];
-    const ts = String(e.ts || created).slice(0, 19);
+    if (!e || typeof e !== "object") continue;
+    if (e.project_id && alias[e.project_id]) e.project_id = alias[e.project_id];
+    let ts = String(e.ts || created).slice(0, 19);
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(ts) || ts < oldest || ts > newest) ts = created;
     if (!e.id || !e.team_id || !e.project_id || !e.model) continue;
     batch.push(stmt.bind(
       String(e.id).slice(0, 64), ts, ts.slice(0, 10),
@@ -2253,14 +2395,14 @@ async function handleUsage(request, env, rec) {
       String(e.provider || "").slice(0, 24), String(e.model).slice(0, 64),
       String(e.size || "").slice(0, 24), String(e.quality || "").slice(0, 16),
       // 0 장은 "이미지는 안 나왔지만 청구된 시도"다. 예전 식(|| 1)은 그걸 1 장으로 바꿨다.
-      e.images == null ? 1 : Math.max(0, Math.floor(Number(e.images) || 0)),
-      Number(e.in_text_tokens) || 0, Number(e.in_image_tokens) || 0,
-      Number(e.out_tokens) || 0, Number(e.out_text_tokens) || 0,
-      Number(e.out_px) || 0, Number(e.ref_images) || 0,
+      e.images == null ? 1 : Math.floor(cnt(e.images, 100)),
+      cnt(e.in_text_tokens, 1e8), cnt(e.in_image_tokens, 1e8),
+      cnt(e.out_tokens, 1e8), cnt(e.out_text_tokens, 1e8),
+      cnt(e.out_px, 1e10), cnt(e.ref_images, 1000),
       // 업체가 응답에 적어 준 차감 크레딧 (FLUX · Recraft · Ideogram). 안 적어 줬으면 0 이 아니라 NULL —
       // 0 으로 적으면 "공짜" 와 "모름" 이 구분되지 않는다. 음수·글자는 모름으로 본다.
-      e.credits == null || !(Number(e.credits) >= 0) ? null : Number(e.credits),
-      e.elapsed_ms == null ? null : Number(e.elapsed_ms),
+      e.credits == null || !(Number(e.credits) >= 0) ? null : cnt(e.credits, 1e6),
+      e.elapsed_ms == null ? null : cnt(e.elapsed_ms, 1e9),
       String(e.app_version || "").slice(0, 32), created));
   }
   if (!batch.length) return { st: 200, b: { ok: true, accepted: 0 } };
@@ -2269,7 +2411,7 @@ async function handleUsage(request, env, rec) {
   // 새 모델이 조용히 $0 으로 집계되는 걸 막는다. 가격을 자동으로 알아낼 방법은
   // 없지만(세 프로바이더 모두 가격 API 가 없다), 빠졌다는 사실은 자동으로
   // 드러나게 할 수 있다 — 관리자 페이지가 이 행들을 '확인 필요' 로 띄운다.
-  const seen = [...new Set(events.map((e) => String(e.model || "")).filter(Boolean))];
+  const seen = [...new Set(events.map((e) => String((e && e.model) || "").slice(0, 64)).filter(Boolean))];
   for (const m of seen.slice(0, 20)) {
     try {
       const hit = await env.USAGE_DB.prepare(
@@ -2280,7 +2422,7 @@ async function handleUsage(request, env, rec) {
              (model, effective_from, provider, mode, verified, note, updated_at)
            VALUES (?,?,?,?,0,?,?)`)
           .bind(m, "2000-01-01",
-                String((events.find((e) => e.model === m) || {}).provider || ""),
+                String((events.find((e) => e && String(e.model || "").slice(0, 64) === m) || {}).provider || "").slice(0, 24),
                 "token", "새 모델 - 단가 미설정", nowIso()).run();
       }
     } catch {}
@@ -2582,7 +2724,7 @@ export default {
       const g = await tokenRecord(request, env);
       if (!g.ok) return json({ ok: false, error: g.error }, g.status);
       let b;
-      try { b = await request.json(); } catch { return json({ ok: false, error: "bad request" }, 400); }
+      try { b = await readJson(request, 65536); } catch { return json({ ok: false, error: "bad request" }, 400); }
       // 이름 모양만 받는다(값이 섞여 들어오지 않게). 앱이 보내는 형식: NAME, NAME?, SYSTEM:NAME,
       // keys.env:NAME, file:service_account.json, installer-bat xN
       // 대문자 변수 이름 꼴만 통과 — 키 값(소문자가 섞인 AIza…, sk-…, ark-…)은 모양부터 걸러진다.
@@ -2622,8 +2764,7 @@ export default {
     // 페이지 자체는 키 없이 내려준다 — 안에서 키를 물어보고, 데이터 요청마다
     // 헤더로 검사한다. 주소창으로는 헤더를 붙일 수 없기 때문.
     if (path === "/admin" || path === "/admin/") {
-      return new Response(ADMIN_HTML, {
-        headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
+      return new Response(ADMIN_HTML, { headers: ADMIN_HEADERS });
     }
     if (path.startsWith("/admin/")) {
       return handleAdmin(request, env, path);

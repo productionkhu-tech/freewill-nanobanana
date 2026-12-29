@@ -12,6 +12,8 @@ Sending twice is paying twice, and none of them has a guard against it. A reques
 certainly not taken (VendorError.kind == "retry") or the company says a failed job is free (kind "failed", billed "no").
 """
 import base64
+import http.client
+import ipaddress
 import json
 import math
 import os
@@ -803,15 +805,73 @@ def ideogram_quote(key, cfg, with_refs, timeout=30):
         return credits
 
 
+MAX_RESULT_BYTES = 400 * 1024 * 1024
+
+
+def result_url_ok(url, test_base=""):
+    """May a company's answer send us here for the picture? https to a real host name or a public address only: an
+    answer that says file: or names a machine inside the office would make this PC open it."""
+    if test_base.startswith("http://127.0.0.1:") and url.startswith(test_base):
+        return True                                  # our own stand-in server (tests, source runs only)
+    try:
+        u = urllib.parse.urlsplit(url)
+        host = (u.hostname or "").rstrip(".").lower()
+    except ValueError:
+        return False
+    if u.scheme != "https" or not host:
+        return False
+    try:
+        return ipaddress.ip_address(host).is_global
+    except ValueError:
+        return "." in host and not host.endswith((".local", ".lan", ".internal", ".localhost", ".home.arpa"))
+
+
+class _CheckedRedirect(urllib.request.HTTPRedirectHandler):
+    def __init__(self, test_base):
+        self.test_base = test_base
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not result_url_ok(newurl, self.test_base):
+            raise ValueError("redirect to an address that is not allowed")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def open_result(url, timeout, test_base=""):
+    """The bytes behind a result address (checked, redirects too, up to MAX_RESULT_BYTES)."""
+    if not result_url_ok(url, test_base):
+        raise ValueError("result address is not allowed")
+    op = urllib.request.build_opener(_CheckedRedirect(test_base))
+    with op.open(urllib.request.Request(url, headers={"User-Agent": _UA}), timeout=timeout) as r:
+        data = r.read(MAX_RESULT_BYTES + 1)
+        left = r.length
+    if len(data) > MAX_RESULT_BYTES:
+        raise ValueError("result is too large")
+    if left:
+        # read(n) hands over a cut-off body without a word (read() would raise). The picture is paid for: ask again.
+        raise http.client.IncompleteRead(data, left)
+    return data
+
+
+def _test_base():
+    """The stand-in server of a test, when every company points at it."""
+    for w in VENDORS:
+        b = _base(w)
+        if b.startswith("http://127.0.0.1:"):
+            return "/".join(b.split("/")[:3])
+    return ""
+
+
 def download(url, tries=4, timeout=180):
     """The finished picture. The address is a plain signed link: the key does not go with it."""
     last = None
     for i in range(tries):
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": _UA}), timeout=timeout) as r:
-                data = r.read()
+            data = open_result(url, timeout, _test_base())
             if data:
                 return data
+        except ValueError as e:         # an address that is not allowed, or too large: the same next time
+            last = e
+            break
         except Exception as e:
             last = e
         if i + 1 < tries:

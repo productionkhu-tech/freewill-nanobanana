@@ -39,8 +39,8 @@ node --check static\app.js
 # ⚠ nb_gateway.py 도 반드시 — 2026-10-08 까지 이 목록에 없었다. 그 파일이 9/17 이후 안 바뀐 동안만
 #   우연히 맞았고, 바뀐 채로 빌드했다면 옛 모듈이 들어가 앱이 키를 못 받았을 것이다.
 # ⚠ mini_window.py · templates\mini.html (미니창, v2026-11-1601~) 도 반드시. spec 도 같이(hiddenimports 에 mini_window).
-Copy-Item ".\app.py",".\launcher.py",".\updater.py",".\nb_gateway.py",".\mini_window.py",".\edition.py",".\personal_keys.py",".\atlas.py",".\vendors.py",".\VERSION",".\app.ico",".\NanoBanana.spec",".\NanoBananaPersonal.spec" "C:\NanoBanana_build\src\" -Force
-# ⚠ atlas.py (개인판 아틀라스, 2026-12-09~) · vendors.py (FLUX·Recraft·Ideogram·Muse, 2026-12-25~) — app.py 가 모듈 첫머리에서 import 하므로 두 판 빌드에 반드시 들어가야 한다.
+Copy-Item ".\app.py",".\launcher.py",".\updater.py",".\nb_gateway.py",".\mini_window.py",".\edition.py",".\personal_keys.py",".\atlas.py",".\vendors.py",".\netpath.py",".\VERSION",".\app.ico",".\NanoBanana.spec",".\NanoBananaPersonal.spec" "C:\NanoBanana_build\src\" -Force
+# ⚠ atlas.py (개인판 아틀라스, 2026-12-09~) · vendors.py (FLUX·Recraft·Ideogram·Muse, 2026-12-25~) · netpath.py (2026-12-29~) — app.py 가 모듈 첫머리에서 import 하므로 두 판 빌드에 반드시 들어가야 한다. 빠지면 앱이 아예 안 켜진다.
 Copy-Item ".\static\app.js",".\static\style.css",".\static\nb_token.js" "C:\NanoBanana_build\src\static\" -Force
 New-Item -ItemType Directory -Force "C:\NanoBanana_build\src\edition_personal" | Out-Null
 Copy-Item ".\edition_personal\EDITION",".\edition_personal\app.ico" "C:\NanoBanana_build\src\edition_personal\" -Force   # 개인판에만 번들 (§9)
@@ -64,7 +64,7 @@ Copy-Item "C:\NanoBanana_build\src\dist\NanoBanana.exe" ".\dist\NanoBanana\NanoB
 - **`git add .` 금지 — 변경 파일을 이름으로만 add.** 절대 커밋 금지: `setup_env.bat`, `*api key.bat`, `keys.env`, `*-key.json`, `service_account*.json`, `_retired/`
 - ```powershell
   git add VERSION app.py launcher.py  # 실제 변경 파일만 나열
-  git diff --cached | Select-String -Pattern "papi\.|ark-|AIzaSy|sk-|BEGIN PRIVATE KEY" | Select-Object -First 3   # 히트 0건이어야 함
+  git diff --cached | Select-String -Pattern "papi\.|ark-|AIzaSy|AQ\.A|sk-|apikey-|ghp_|github_pat_|BEGIN (RSA |EC )?PRIVATE KEY"   # 전부 본다 — 진짜 키는 0건이어야 함 (시험용 가짜 값은 눈으로 확인)
   ```
 - 커밋 메시지에 따옴표/한글이 섞이면 PS 5.1에서 깨진다 → **`git commit -F <파일>`** (메시지를 UTF-8 파일로 먼저 작성). 기술 상세는 커밋 메시지에(개발자용), 사용자용 문구는 릴리스 노트에.
 - ```powershell

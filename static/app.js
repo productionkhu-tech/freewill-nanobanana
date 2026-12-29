@@ -75,7 +75,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   await refreshBillingBar();
   // Not about the starter tab of a restore still running — it is usually about
   // to go. refreshProjects() asks once the restore has ended.
-  if (!_serverRestoring) promptBillingIfNeeded();
+  if (!_serverRestoring && !(await askOutsideServers())) promptBillingIfNeeded();
 });
 
 // Enter = primary action, Escape = cancel. The save / close-save modals
@@ -216,7 +216,10 @@ function _renderReleaseNotes(raw) {
 function closeReleaseNotes() {
   document.getElementById("releaseNotesModal").classList.add("hidden");
   // 안내를 닫고 나서야 귀속을 묻는다 (겹치지 않게 미뤄둔 것)
-  if (_billAfterNotes) { _billAfterNotes = false; promptBillingIfNeeded(); }
+  if (_billAfterNotes) {
+    _billAfterNotes = false;
+    askOutsideServers().then((reloaded) => { if (!reloaded) promptBillingIfNeeded(); });
+  }
 }
 
 // ==========================================
@@ -604,7 +607,9 @@ async function refreshProjects() {
   activePid = d.active;
   renderProjectTabs();
   if (moved && activePid !== _shownPid) await reloadActiveProject();   // asks team/project itself
-  else if (restoreEnded && _localTabOps === 0) promptBillingIfNeeded(); // held back during restore
+  else if (restoreEnded && _localTabOps === 0) {                        // held back during restore
+    if (!(await askOutsideServers())) promptBillingIfNeeded();
+  }
 }
 
 // Tab DOM is REUSED across renders, keyed by pid. This used to wipe the strip
@@ -886,7 +891,31 @@ async function reloadActiveProject() {
   updateSelectionUI();
   await pollLogs();
   await refreshBillingBar();
-  promptBillingIfNeeded();
+  if (!(await askOutsideServers())) promptBillingIfNeeded();
+}
+
+// The project file names files on a server outside this network (netpath.py). They were not opened - only the user
+// can say whether that server is known. True when the project was loaded again (it asks the rest itself).
+const _outsideAsked = new Set();
+async function askOutsideServers() {
+  const pid = activePid;
+  if (_serverRestoring || !pid || _confirmResolver) return false;
+  const d = await api(`/api/projects/outside?pid=${encodeURIComponent(pid)}`);
+  const hosts = (d && d.ok && d.hosts) || [];
+  const key = pid + " " + hosts.join(" ");
+  if (!hosts.length || _outsideAsked.has(key) || activePid !== pid || _confirmResolver) return false;
+  const rn = document.getElementById("releaseNotesModal");
+  if (rn && !rn.classList.contains("hidden")) { _billAfterNotes = true; return true; }   // one window at a time
+  _outsideAsked.add(key);
+  const yes = await askConfirm("바깥 서버의 파일이 들어 있어요",
+    `이 프로젝트가 ${hosts.join(", ")} 에 있는 그림이나 폴더를 가리킵니다. 알고 있는 서버일 때만 불러오세요. 모르는 주소라면 불러오지 마세요. 불러오지 않아도 프로젝트 파일에는 그대로 남습니다.`,
+    "아는 서버예요, 불러오기", "불러오지 않기");
+  if (!yes || activePid !== pid) return false;
+  const r = await api("/api/projects/outside", { method: "POST", body: { pid, hosts } });
+  if (!r.ok) { showToast(r.error || "불러오지 못했습니다", "error"); return false; }
+  showToast(`${r.added}개를 불러왔습니다`, "success");
+  await reloadActiveProject();
+  return true;
 }
 
 async function switchProject(pid) {
@@ -3741,9 +3770,17 @@ function _renderEmptyRefSlot(cell, i) {
   });
 }
 
+// The gallery card being dragged right now. The path inside the drag itself is not proof: any web page can put one
+// under the same name into a picture people drag from it, and the app would then open that path.
+let _cardDrag = "";
+function _draggedCard(e) {
+  const p = e.dataTransfer?.getData("application/x-nb-gallery-path") || "";
+  return p && p === _cardDrag ? p : "";
+}
+
 // Fill slot i from a drop event (gallery-card internal drag or external file).
 async function _fillSlotFromDrop(e, i) {
-  const internalPath = e.dataTransfer?.getData("application/x-nb-gallery-path");
+  const internalPath = _draggedCard(e);
   if (internalPath) {
     const r = await api(`/api/refs/replace-from-path/${i}`, {
       method: "POST", body: { filepath: internalPath },
@@ -3957,7 +3994,7 @@ async function refreshRefs() {
       // Internal drag from a gallery card: replace this cell with the
       // gallery image (JSON body, no file upload needed). Server-side
       // duplicate guard keeps ref_path_list unique.
-      const internalPath = e.dataTransfer?.getData("application/x-nb-gallery-path");
+      const internalPath = _draggedCard(e);
       if (internalPath) {
         const r = await api(`/api/refs/replace-from-path/${i}`, {
           method: "POST",
@@ -4227,7 +4264,7 @@ async function onRefDrop(e) {
   }
 
   // 1) Internal drag from a gallery card
-  const internalPath = e.dataTransfer?.getData("application/x-nb-gallery-path");
+  const internalPath = _draggedCard(e);
   if (internalPath) {
     const d = await api("/api/gallery/use-as-ref", { method: "POST", body: { filepath: internalPath } });
     if (d.ok) { refreshRefs(); showToast("Added as reference", "success"); }
@@ -4284,7 +4321,7 @@ function _extractImageUrlFromDrag(dt) {
 
   const html = dt.getData("text/html");
   if (html) {
-    const m = html.match(/<img[^>]+src\s*=\s*["']([^"']+)["']/i);
+    const m = html.slice(0, 65536).match(/<img[^>]+src\s*=\s*["']([^"']+)["']/i);
     if (m && /^https?:\/\//i.test(m[1])) return m[1];
   }
 
@@ -4456,6 +4493,7 @@ async function refreshGallery() {
     // OS file drops (which use dataTransfer.files).
     card.draggable = true;
     card.addEventListener("dragstart", (e) => {
+      _cardDrag = item.filepath;
       try {
         e.dataTransfer.effectAllowed = "copy";
         e.dataTransfer.setData("application/x-nb-gallery-path", item.filepath);
@@ -4468,6 +4506,7 @@ async function refreshGallery() {
       api("/api/viewer/drag", { method: "POST", body: { filepath: item.filepath } }).catch(() => {});
     });
     card.addEventListener("dragend", (e) => {
+      _cardDrag = "";
       // Relay ONLY when no native target accepted the drop (dropEffect
       // "none"): a drop the ref area (or any in-app target) already handled
       // must not ALSO reach the viewer — the windows can overlap, and the
